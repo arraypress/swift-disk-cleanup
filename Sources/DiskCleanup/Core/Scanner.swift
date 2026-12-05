@@ -23,12 +23,18 @@ public enum Scanner {
         let scanned = CleanupCategory.allCases.filter { options.categories.isEmpty || options.categories.contains($0) }
 
         let needsApps = selected.contains { [.installers, .leftovers, .groupContainers, .appLibraries].contains($0.detector) }
-        let shared = Detectors.Shared(
+        var shared = Detectors.Shared(
             index: needsApps ? AppIndex.build(folders: context.applicationFolders) : AppIndex(apps: [:], unreadable: []),
             running: needsApps ? context.lookup.runningBundleIDs() : [],
             launchNames: needsApps ? Detectors.launchNames(context) : [],
             ownedPlaces: Detectors.ownedPlaces(catalogue, home: context.home.path)
         )
+        if needsApps {
+            let plugIns = Detectors.installedPlugIns(context)
+            shared.plugIns = plugIns.ids
+            shared.names = plugIns.names.union(Detectors.appNames(shared.index))
+            shared.groups = Set(AppGroups.claims(shared.index.apps.values.flatMap { $0 }).keys)
+        }
 
         // 1. Detect, in catalogue order.
         var found: [(rule: Rule, candidate: Candidate)] = []
@@ -104,7 +110,8 @@ public enum Scanner {
             // detector said (a system snapshot), not a "held" reason.
             let placeholders = measurement?.dataless ?? 0
             let protected = tier == .report ? candidate.protected : candidate.protected
-                ?? (isFile ? PathSafety.reason(for: candidate.path, catalogue: catalogue, home: context.home.path) : nil)
+                ?? (isFile ? PathSafety.reason(for: candidate.path, catalogue: catalogue, home: context.home.path,
+                                               allowing: LeftoverPlaces.allowedInside(rule)) : nil)
                 ?? (placeholders > 0 ? "holds \(placeholders) iCloud placeholder(s): removing it would remove them from iCloud too" : nil)
                 ?? git
                 ?? (lifted ? nil : Ages.tooYoung(newest, minDays: rule.minAgeDays, now: context.now))

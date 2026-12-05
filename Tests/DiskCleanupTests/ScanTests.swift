@@ -133,6 +133,107 @@ struct ScanTests {
         #expect(container.evidence["bundleID"] == "com.example.containergone")
     }
 
+    @Test func leftoversReachEveryPlaceAGoneAppWritesTo() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.remove() }
+        let places = ["Library/Preferences/com.example.gone.plist", "Library/HTTPStorages/com.example.gone",
+                      "Library/WebKit/com.example.gone", "Library/Application Scripts/ABCDE12345.com.example.gone",
+                      "Library/Application Scripts/group.com.example.gone", "Library/Application Support/com.example.gone"]
+        for place in places {
+            if place.hasSuffix(".plist") { try fixture.file(place) } else { try fixture.file(place + "/data") }
+            try fixture.age(place, days: 90)
+        }
+        try fixture.file("Library/Preferences/plainname.plist")
+        try fixture.age("Library/Preferences/plainname.plist", days: 90)
+        try fixture.file("Library/Application Support/Gone App/data")
+        try fixture.age("Library/Application Support/Gone App", days: 90)
+        let (catalogue, context) = (try Catalogue.builtIn(), fixture.context())
+        let report = Scanner.scan(catalogue: catalogue, context: context, options: ScanScope(categories: [.leftovers]))
+        for place in places {
+            let found = try #require(item(report, place, in: fixture), "\(place)")
+            #expect(found.tier == .review)
+            #expect(found.protected == nil, "\(place)")
+            #expect(found.evidence["bundleID"] == "com.example.gone")
+        }
+        // Only bundle-id names: never a plain name, and never the folders themselves.
+        #expect(item(report, "Library/Preferences/plainname.plist", in: fixture) == nil)
+        #expect(item(report, "Library/Application Support/Gone App", in: fixture) == nil)
+        #expect(!report.items.contains { $0.path == fixture.path("Library/Preferences") })
+
+        // The Preferences grant is leftover-preferences' alone, at the last door too.
+        let pref = try #require(item(report, "Library/Preferences/com.example.gone.plist", in: fixture))
+        #expect(pref.rule == "leftover-preferences")
+        #expect(Remover.refusal(for: pref.path, catalogue: catalogue, context: context) != nil)
+        let outcomes = Remover.remove([pref], catalogue: catalogue, context: context, batch: "prefs")
+        #expect(outcomes.first?.result == .trashed)
+        #expect(!fixture.exists("Library/Preferences/com.example.gone.plist"))
+        #expect(LeftoverPlaces.allowedInside(ruleID: "leftover-caches", catalogue: catalogue).isEmpty)
+    }
+
+    @Test func leftoversNeverTakeApplesSDKsPlugInsOrWhatIsInUse() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.remove() }
+        let places = ["Library/Group Containers/243LU875E5.groups.com.apple.podcasts",
+                      "Library/Group Containers/group.is.workflow.shortcuts", "Library/Group Containers/group.tvappservices.container",
+                      "Library/Caches/com.juce.locks", "Library/Caches/com.telemetrydeck.abc123",
+                      "Library/Application Support/com.xfer.serum2", "Library/Caches/com.xferrecords.serum",
+                      "Library/Caches/com.dropbox.client.crashpad"]
+        for place in places {
+            try fixture.file(place + "/data")
+            try fixture.age(place, days: 90)
+        }
+        // Serum 2 is only a plug-in, and Dropbox's app id is com.getdropbox.
+        let plugIn = "Library/Audio/Plug-Ins/Components/Serum2.component/Contents/Info.plist"
+        try fixture.file(plugIn, contents: """
+            <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>com.xfer.serum2.AU</string><key>CFBundleName</key><string>Serum</string>
+            </dict></plist>
+            """)
+        try InstallerFixtures.app("Dropbox", id: "com.getdropbox.dropbox", version: "1", in: fixture.home.appendingPathComponent("Applications"))
+        // Written to this week: in use by whoever owns it.
+        try fixture.file("Library/Group Containers/group.com.facebook.family/data")
+        try fixture.file("Library/Group Containers/group.com.example.gone/data")
+        try fixture.age("Library/Group Containers/group.com.example.gone", days: 90)
+        let report = try scan(fixture, [.leftovers])
+        for place in places { #expect(item(report, place, in: fixture) == nil, "\(place)") }
+        #expect(item(report, "Library/Group Containers/group.com.facebook.family", in: fixture) == nil)
+        #expect(item(report, "Library/Group Containers/group.com.example.gone", in: fixture) != nil)
+    }
+
+    @Test func aGroupAnInstalledAppsSignatureClaimsIsNeverALeftover() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.remove() }
+        // WhatsApp, net.whatsapp, signs for Meta's group.com.facebook.family.
+        try ScanTests.signedApp("Chat", id: "net.example.chat", groups: ["group.com.example.family"], fixture: fixture)
+        #expect(AppGroups.claimed(by: fixture.path("Applications/Chat.app")) == ["group.com.example.family"])
+        for place in ["Library/Group Containers/group.com.example.family", "Library/Application Scripts/group.com.example.family",
+                      "Library/Group Containers/group.com.example.gone"] {
+            try fixture.file(place + "/data")
+            try fixture.age(place, days: 90)
+        }
+        let report = try scan(fixture, [.leftovers])
+        #expect(item(report, "Library/Group Containers/group.com.example.family", in: fixture) == nil)
+        #expect(item(report, "Library/Application Scripts/group.com.example.family", in: fixture) == nil)
+        #expect(item(report, "Library/Group Containers/group.com.example.gone", in: fixture) != nil)
+    }
+
+    /// An app ad-hoc signed for `groups`, with /usr/bin/true as its executable.
+    static func signedApp(_ name: String, id: String, groups: [String], fixture: Fixture) throws {
+        let app = fixture.path("Applications/\(name).app")
+        try fixture.folder("Applications/\(name).app/Contents/MacOS")
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: app + "/Contents/MacOS/" + name)
+        let info = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": id, "CFBundleName": name,
+                                                                         "CFBundleExecutable": name, "CFBundlePackageType": "APPL"],
+                                                      format: .xml, options: 0)
+        try info.write(to: URL(fileURLWithPath: app + "/Contents/Info.plist"))
+        let entitlements = try PropertyListSerialization.data(fromPropertyList: ["com.apple.security.application-groups": groups],
+                                                              format: .xml, options: 0)
+        let file = fixture.path("entitlements-\(name).plist")
+        try entitlements.write(to: URL(fileURLWithPath: file))
+        let signed = CommandRunner.run("/usr/bin/codesign", ["-s", "-", "-f", "--entitlements", file, app], timeout: 30)
+        #expect(signed?.status == 0)
+    }
+
     @Test func installedAppInAnAppFolderIsNotALeftover() throws {
         let fixture = try Fixture.make()
         defer { fixture.remove() }

@@ -65,7 +65,8 @@ public enum Remover {
         if let protected = item.protected { return skip(protected) }
         let isFile = item.path.hasPrefix("/")
         if isFile {
-            if let reason = PathSafety.reason(for: item.path, catalogue: catalogue, home: context.home.path, allowing: allowing) {
+            let granted = allowing + LeftoverPlaces.allowedInside(ruleID: item.rule, catalogue: catalogue)
+            if let reason = PathSafety.reason(for: item.path, catalogue: catalogue, home: context.home.path, allowing: granted) {
                 return skip(reason)
             }
             if let changed = hasChanged(item) { return skip(changed) }

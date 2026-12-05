@@ -34,7 +34,8 @@ struct CatalogueTests {
         for rule in catalogue.rules where rule.tier != .report && rule.detector != .marker {
             for place in rule.paths + rule.globs {
                 let expanded = PathText.expand(place, home: home)
-                for entry in catalogue.protect {
+                // The one grant: leftover-preferences inside ~/Library/Preferences.
+                for entry in catalogue.protect where !LeftoverPlaces.allowedInside(rule).contains(entry) {
                     let protected = PathText.expand(entry, home: home)
                     let (base, rest) = Glob.split(expanded)
                     #expect(!(rest.isEmpty ? PathText.overlaps(expanded, protected) : PathText.isWithin(base, protected)),

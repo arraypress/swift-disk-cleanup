@@ -171,6 +171,14 @@ enum UninstallMatch {
         return vendor
     }
 
+    /// Words a gone app's name is never guessed as from its bundle id.
+    static let genericNames: Set<String> = ["shared", "app", "apps", "helper", "agent", "client", "service", "services",
+                                            "mac", "macos", "desktop", "plugin", "plugins", "installer", "updater",
+                                            "update", "common", "core", "main", "data", "cache", "settings", "prefs",
+                                            "preferences", "support", "framework", "engine", "daemon", "tool", "tools",
+                                            "access", "myapp", "extension", "widget", "widgets", "finder", "launcher",
+                                            "login", "loginitem", "store", "sync", "share", "player", "editor", "pro"]
+
     /// Executable names too generic to say whose a crash report is.
     static let genericExecutables: Set<String> = ["electron", "main", "app", "launcher", "run", "stable", "nwjs", "java",
                                                   "python", "node", "wine", "wine64", "applet", "start", "bootstrap",

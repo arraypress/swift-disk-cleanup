@@ -23,7 +23,24 @@ enum BundleIDs {
     /// Apple's own ids: system services have no app to find, so they would
     /// all look orphaned.
     static func isApple(_ id: String) -> Bool {
-        id.lowercased().hasPrefix("com.apple.")
+        let id = id.lowercased()
+        return applePrefixes.contains { id.hasPrefix($0) }
+    }
+
+    /// Apple's own ids, including the few that do not start com.apple:
+    /// Shortcuts kept Workflow's `is.workflow`, printing is CUPS's, and the
+    /// TV app's services group is `group.tvappservices`.
+    static let applePrefixes = ["com.apple.", "is.workflow.", "org.cups.", "tvappservices."]
+
+    /// Prefixes of SDKs and frameworks many apps bundle: a cache or group
+    /// named by one is shared, never one app's leftover.
+    static let sdkPrefixes = ["com.juce.", "io.branch.", "com.telemetrydeck.", "io.sentry.", "com.crashlytics.",
+                              "com.firebase.", "com.google.firebase.", "com.onesignal.", "com.segment.",
+                              "com.mixpanel.", "com.amplitude.", "org.sparkle-project."]
+
+    static func isSDK(_ id: String) -> Bool {
+        let id = id.lowercased()
+        return sdkPrefixes.contains { id.hasPrefix($0) }
     }
 
     /// The first two parts, lower-cased: `com.google`.
@@ -44,7 +61,10 @@ enum BundleIDs {
            first.allSatisfy({ $0.isUppercase || $0.isNumber }) {
             name = String(name.dropFirst(first.count + 1))
         }
-        if name.lowercased().hasPrefix("group.") { name = String(name.dropFirst(6)) }
+        for prefix in ["group.", "groups.", "systemgroup."] where name.lowercased().hasPrefix(prefix) {
+            name = String(name.dropFirst(prefix.count))
+            break
+        }
         return name
     }
 }

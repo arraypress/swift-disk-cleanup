@@ -55,10 +55,12 @@ enum CatalogueCheck {
             for place in places {
                 let expanded = PathText.expand(place, home: home)
                 let (base, rest) = Glob.split(expanded)
-                if let reason = PathSafety.reason(for: rest.isEmpty ? expanded : base + "/x", catalogue: catalogue, home: home) {
+                let granted = LeftoverPlaces.allowedInside(rule)
+                if let reason = PathSafety.reason(for: rest.isEmpty ? expanded : base + "/x", catalogue: catalogue, home: home,
+                                                  allowing: granted) {
                     problems.append("\(label): \(place) reaches \(reason)")
                 }
-                for entry in catalogue.protect {
+                for entry in catalogue.protect where !granted.contains(entry) {
                     let protected = PathText.expand(entry, home: home)
                     if rest.isEmpty {
                         if PathText.overlaps(expanded, protected) { problems.append("\(label): \(place) overlaps protected \(entry)") }
@@ -68,8 +70,12 @@ enum CatalogueCheck {
                     // protected place (or a folder holding one).
                     let depth = PathText.components(expanded).count
                     let parts = PathText.components(protected)
-                    if PathText.isWithin(base, protected)
-                        || (parts.count >= depth && Glob.matchesPath(expanded, "/" + parts.prefix(depth).joined(separator: "/"))) {
+                    // A leftovers rule's glob may cross a protected folder
+                    // (~/Library/Application Support/* reaches MobileSync):
+                    // it takes only bundle-id-named items, each judged alone.
+                    let crosses = rule.detector != .leftovers
+                        && parts.count >= depth && Glob.matchesPath(expanded, "/" + parts.prefix(depth).joined(separator: "/"))
+                    if PathText.isWithin(base, protected) || crosses {
                         problems.append("\(label): \(place) matches protected \(entry)")
                     }
                 }

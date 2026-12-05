@@ -367,7 +367,7 @@ struct UninstallTests {
         #expect(plan.identity.vendor == "com.splice")
         #expect(match(plan, "Library/Application Support/Splice", in: fixture) == "review")
         #expect(match(plan, "Library/Caches/Splice Create", in: fixture) == "review")
-        #expect(match(plan, "Library/Caches/com.splice.helper", in: fixture) == "likely")
+        #expect(match(plan, "Library/Caches/com.splice.helper", in: fixture) == "review")
     }
 
     @Test func insideASharedVendorFolderOnlyTheAppsOwnIsReview() throws {
@@ -408,7 +408,7 @@ struct UninstallTests {
         #expect(match(plan, "Library/HTTPStorages/com.dropbox.DropboxUpdater", in: fixture) == "review")
         #expect(match(plan, "Library/Group Containers/com.dropbox.client.crashpad", in: fixture) == "review")
         #expect(match(plan, "Library/Caches/DropboxUpdateClient", in: fixture) == "review")
-        #expect(match(plan, "Library/Caches/com.getdropbox.DropboxMetaInstaller", in: fixture) == "likely")
+        #expect(match(plan, "Library/Caches/com.getdropbox.DropboxMetaInstaller", in: fixture) == "review")
         #expect(match(plan, "Library/Dropbox", in: fixture) == "review")
         // Its iCloud Drive documents are shown and protected, never taken.
         let cloud = try #require(plan.items.first { $0.path.hasSuffix("iCloud~com~getdropbox~Dropbox") })
@@ -449,7 +449,8 @@ struct UninstallTests {
                                     files: ["Shared", "Shared/images", "Shared/images/x.png"])
         let records = FixtureRecords(receipts: [shared])
         let alone = try plan(fixture.path("Applications/Jup.app"), fixture, records: records)
-        #expect(match(alone, "root/Library/Arturia/Shared/images/x.png", in: fixture) == "likely")
+        // A vendor's receipt that does not name the app is only review.
+        #expect(match(alone, "root/Library/Arturia/Shared/images/x.png", in: fixture) == "review")
         #expect(alone.identity.receipts.contains("com.arturia.common.images"))
 
         try app("Mini", id: "com.arturia.mini", in: fixture)
@@ -471,6 +472,68 @@ struct UninstallTests {
         let plan = try plan(fixture.path("Applications/Tool.app"), fixture, records: FixtureRecords())
         #expect(plan.identity.vendor == nil)
         #expect(match(plan, "Library/Caches/io.github.other.app", in: fixture) == nil)
+    }
+
+    @Test func theVendorsPlugInsAndOtherAppsDataAreOnlyReview() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.remove() }
+        // A gone app by bundle id: nothing installed says its siblings are wanted.
+        try plugIn("Library/Audio/Plug-Ins/Components/Echo.component", id: "com.filterspark.echo.component", in: fixture)
+        try fixture.file("Library/Preferences/com.filterspark.Rackz.plist", bytes: 100)
+        try fixture.file("Library/Caches/com.filterspark.Rackz/x", bytes: 100)
+        try fixture.file("Library/Preferences/com.filterspark.Lull.plist", bytes: 100)
+        let plan = try plan("com.filterspark.lull", fixture, records: FixtureRecords())
+        #expect(match(plan, "Library/Preferences/com.filterspark.Lull.plist", in: fixture) == "exact")
+        #expect(match(plan, "Library/Audio/Plug-Ins/Components/Echo.component", in: fixture) == "review")
+        #expect(match(plan, "Library/Preferences/com.filterspark.Rackz.plist", in: fixture) == "review")
+        #expect(match(plan, "Library/Caches/com.filterspark.Rackz", in: fixture) == "review")
+    }
+
+    @Test func aGuessedNameIsNeverACommonWord() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.remove() }
+        try fixture.file("Library/Caches/SharedImageCache/x", bytes: 100)
+        try fixture.file("Library/Preferences/com.native-instruments.Shared.plist", bytes: 100)
+        let plan = try plan("com.native-instruments.shared", fixture, records: FixtureRecords())
+        #expect(match(plan, "Library/Preferences/com.native-instruments.Shared.plist", in: fixture) == "exact")
+        #expect(match(plan, "Library/Caches/SharedImageCache", in: fixture) == nil)
+        #expect(Uninstaller.Search.nameFromID("com.native-instruments.massive") == "massive")
+        #expect(Uninstaller.Search.nameFromID("com.example.myapp") == nil)
+    }
+
+    @Test func aGroupAStayingAppSignsForIsNotTaken() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.remove() }
+        try app("Family", id: "com.example.family", in: fixture)
+        try ScanTests.signedApp("Chat", id: "net.example.chat", groups: ["group.com.example.family"], fixture: fixture)
+        try fixture.file("Library/Group Containers/group.com.example.family/x", bytes: 100)
+        let family = try plan(fixture.path("Applications/Family.app"), fixture, records: FixtureRecords())
+        let item = family.items.first { $0.path == fixture.path("Library/Group Containers/group.com.example.family") }
+        #expect(item?.evidence["match"] == "review")
+        #expect(item?.evidence["sharedWith"] == "Chat")
+        // The app whose signature claims it, alone, takes it.
+        let chat = try plan(fixture.path("Applications/Chat.app"), fixture, records: FixtureRecords())
+        #expect(match(chat, "Library/Group Containers/group.com.example.family", in: fixture) == "review")
+        try FileManager.default.removeItem(atPath: fixture.path("Applications/Family.app"))
+        let alone = try plan(fixture.path("Applications/Chat.app"), fixture, records: FixtureRecords())
+        #expect(match(alone, "Library/Group Containers/group.com.example.family", in: fixture) == "exact")
+    }
+
+    @Test func aGoneVersionTwoLeavesVersionOnesReceipts() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.remove() }
+        let receipts = [
+            PackageReceipt(id: "com.xfer.serum2.Presets", volume: "/", location: "Library/Audio/Presets/Xfer Records",
+                           files: ["Serum 2 Presets", "Serum 2 Presets/a.SerumPreset"]),
+            PackageReceipt(id: "com.xfer.Serum.Presets", volume: "/", location: "Library/Audio/Presets/Xfer Records",
+                           files: ["Serum Presets", "Serum Presets/b.fxp"]),
+        ]
+        for receipt in receipts {
+            for file in receipt.files where file.contains(".") { try fixture.file("root/" + receipt.location + "/" + file, bytes: 10) }
+        }
+        let plan = try plan("com.xfer.serum2", fixture, records: FixtureRecords(receipts: receipts))
+        #expect(match(plan, "root/Library/Audio/Presets/Xfer Records/Serum 2 Presets", in: fixture) == "exact")
+        #expect(match(plan, "root/Library/Audio/Presets/Xfer Records/Serum Presets", in: fixture) == "review")
     }
 
     @Test func aShortNameMatchesWholeWordsOnly() throws {

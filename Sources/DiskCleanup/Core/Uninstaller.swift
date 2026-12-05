@@ -216,7 +216,7 @@ public enum Uninstaller {
                 let apps = installed(target)
                 if apps.isEmpty {
                     identity.bundleIDs = [target]
-                    identity.names = [Search.nameFromID(target)]
+                    identity.names = Search.nameFromID(target).map { [$0] } ?? []
                 } else {
                     for app in apps { try adopt(app) }
                 }
@@ -260,10 +260,13 @@ public enum Uninstaller {
         }
 
         /// `com.apple.garageband10` → `garageband`: a name for a gone app.
-        static func nameFromID(_ id: String) -> String {
+        static func nameFromID(_ id: String) -> String? {
             let last = String(id.split(separator: ".").last ?? "")
             let trimmed = String(last.reversed().drop(while: \.isNumber).reversed())
-            return trimmed.count >= 4 ? trimmed : last
+            let name = trimmed.count >= 4 ? trimmed : last
+            // `com.native-instruments.shared` is not called Shared: a guess
+            // that is a common word would match anyone's folders.
+            return UninstallMatch.genericNames.contains(UninstallMatch.folded(name)) ? nil : name
         }
 
         mutating func matchReceipts() {
@@ -357,22 +360,38 @@ public enum Uninstaller {
         }
 
         /// A receipt the bundle id or the typed input matched is exact; one
-        /// only a worked-out vendor matched is likely (one whose vendor has
-        /// another app here is never matched at all).
+        /// only a worked-out vendor matched is likely when its id holds the
+        /// app's name, else review (one whose vendor has another app here is
+        /// never matched at all).
         func receiptMatch(_ id: String) -> Match {
-            vendorOnly.contains(id) ? .likely : .exact
+            guard vendorOnly.contains(id) else { return .exact }
+            // com.arturia.jup-8000v.vst3 for Jup-8000 V names it; a shared
+            // com.arturia.common.images does not, so only review.
+            let folded = UninstallMatch.folded(id)
+            // A gone app's name is a guess with its version trimmed (serum2 →
+            // serum), which Serum 1's receipts would match: there, the id's
+            // own last part must be in the receipt's.
+            let names = (identity.apps.isEmpty ? identity.bundleIDs.compactMap { $0.split(separator: ".").last.map(String.init) }
+                                               : identity.names)
+                .map(UninstallMatch.folded).filter { $0.count >= 5 }
+            return names.contains(where: { folded.contains($0) }) ? .likely : .review
         }
 
         /// How a bundle-id-shaped name that is not the app's own relates to
-        /// it: the vendor's prefix is likely (review while another of the
+        /// it: the vendor's prefix is likely in a `strong` place or when the
+        /// vendor was typed, else review (and review while another of the
         /// vendor's apps stays); a vendor word that is the app's name
         /// (`com.dropbox.*` for Dropbox, whose id is com.getdropbox.dropbox)
         /// is review. A name a staying app's id claims is not this app's.
-        func kin(_ name: String) -> (match: Match, why: String, evidence: [String: String])? {
+        func kin(_ name: String, strong: Bool = false) -> (match: Match, why: String, evidence: [String: String])? {
             let base = BundleIDs.groupBase(name).lowercased()
             guard !BundleIDs.isApple(base), UninstallMatch.namedBy(base, bundleIDs: otherIDs) == nil else { return nil }
             if let vendor = identity.vendor, base.hasPrefix(vendor + ".") {
-                return (shared(vendor) == nil ? .likely : .review, "has the vendor prefix", sharedNote(vendor))
+                // Likely for a typed vendor, or for what serves an app (its
+                // launch jobs, helpers, group containers); a cache or a
+                // preferences file by the prefix may be a sibling app's.
+                let likely = shared(vendor) == nil && (vendorTyped || strong)
+                return (likely ? .likely : .review, "has the vendor prefix", sharedNote(vendor))
             }
             let names = Set(identity.names.map(UninstallMatch.folded))
             if let word = UninstallMatch.vendorWord(base), word.count >= 5, names.contains(word) {
@@ -570,7 +589,7 @@ public enum Uninstaller {
                         add(path, .exact, "launch job runs \(program)", extra)
                     } else if let id = ownID(lowered) {
                         add(path, .exact, "launch job label \(label) is \(id)'s", extra)
-                    } else if let kin = kin(lowered) {
+                    } else if let kin = kin(lowered, strong: true) {
                         add(path, kin.match, "launch job label \(label) \(kin.why)", extra.merging(kin.evidence) { a, _ in a })
                     }
                 }
@@ -584,25 +603,44 @@ public enum Uninstaller {
                 let lowered = name.lowercased()
                 if let id = ownID(lowered) {
                     add(folder + "/" + name, .exact, "helper named by bundle id \(id)")
-                } else if let kin = kin(lowered) {
+                } else if let kin = kin(lowered, strong: true) {
                     add(folder + "/" + name, kin.match, "helper \(kin.why)", kin.evidence)
                 }
             }
         }
 
         /// Group containers: the app's own by bundle id, its team's or vendor's
-        /// as likely — or review when another installed app is the vendor's too.
+        /// as likely — or review when another installed app is the vendor's
+        /// too, or claims the group in its signature.
         mutating func collectGroupContainers() {
             let folder = home + "/Library/Group Containers"
+            let claims = AppGroups.claims(others)
+            let ownClaims = Set(identity.apps.flatMap { AppGroups.claimed(by: $0) })
             for name in PathProbe.list(folder).names {
                 let base = BundleIDs.groupBase(name).lowercased()
                 let path = folder + "/" + name
+                // A staying app's signature claims it: the app's own is
+                // shared (review), anyone else's is not ours to take.
+                if let users = claims[name.lowercased()] {
+                    if ownID(base) != nil || ownClaims.contains(name.lowercased()) {
+                        add(path, .review, "group container also used by \(Search.names(users))", ["sharedWith": Search.names(users)])
+                    }
+                    continue
+                }
                 if let id = ownID(base) {
                     add(path, .exact, "group container of \(id)")
+                } else if ownClaims.contains(name.lowercased()) {
+                    // WhatsApp signs for Meta's group.com.facebook.family; one
+                    // named for a staying app is that app's too.
+                    if let staying = UninstallMatch.namedBy(base, bundleIDs: otherIDs) {
+                        add(path, .review, "group container its signature claims, named for \(staying)", ["sharedWith": staying])
+                    } else {
+                        add(path, .exact, "group container its signature claims")
+                    }
                 } else if let team = identity.teamIDs.first(where: { name.hasPrefix($0 + ".") }) {
                     let vendor = BundleIDs.vendor(base)
                     add(path, shared(vendor) == nil ? .likely : .review, "team id \(team)", sharedNote(vendor))
-                } else if let kin = kin(base) {
+                } else if let kin = kin(base, strong: true) {
                     add(path, kin.match, "group container \(kin.why)", kin.evidence)
                 }
             }
@@ -623,7 +661,10 @@ public enum Uninstaller {
                     if ownID(id) != nil {
                         add(path, .exact, "plug-in bundle id \(id)")
                     } else if let vendor = identity.vendor, id.hasPrefix(vendor + ".") {
-                        add(path, shared(vendor) == nil ? .likely : .review, "plug-in bundle id \(id) has the vendor prefix", sharedNote(vendor))
+                        // A plug-in is never an installed app, so nothing says
+                        // it is still wanted: only a typed vendor takes it.
+                        add(path, vendorTyped && shared(vendor) == nil ? .likely : .review,
+                            "plug-in bundle id \(id) has the vendor prefix", sharedNote(vendor))
                     }
                 }
             }

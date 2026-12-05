@@ -860,6 +860,59 @@ enum CatalogueData {
       "minAgeDays": 30
     },
     {
+      "id": "leftover-preferences",
+      "category": "leftovers",
+      "detector": "leftovers",
+      "globs": ["~/Library/Preferences/*.plist"],
+      "regenerable": false,
+      "tier": "review",
+      "removal": "trash",
+      "minAgeDays": 30,
+      "note": "A gone app's settings, named by its exact bundle id. The only thing ever taken from ~/Library/Preferences, and only by this rule."
+    },
+    {
+      "id": "leftover-http-storages",
+      "category": "leftovers",
+      "detector": "leftovers",
+      "globs": ["~/Library/HTTPStorages/*"],
+      "regenerable": false,
+      "tier": "review",
+      "removal": "trash",
+      "minAgeDays": 30
+    },
+    {
+      "id": "leftover-webkit",
+      "category": "leftovers",
+      "detector": "leftovers",
+      "globs": ["~/Library/WebKit/*"],
+      "regenerable": false,
+      "tier": "review",
+      "removal": "trash",
+      "minAgeDays": 30
+    },
+    {
+      "id": "leftover-application-scripts",
+      "category": "leftovers",
+      "detector": "leftovers",
+      "globs": ["~/Library/Application Scripts/*"],
+      "regenerable": false,
+      "tier": "review",
+      "removal": "trash",
+      "minAgeDays": 30,
+      "note": "Stub folders macOS made for a gone app's extensions and scripts; the team id or group. prefix is read past."
+    },
+    {
+      "id": "leftover-application-support",
+      "category": "leftovers",
+      "detector": "leftovers",
+      "globs": ["~/Library/Application Support/*"],
+      "regenerable": false,
+      "tier": "review",
+      "removal": "trash",
+      "minAgeDays": 30,
+      "note": "Only folders named by a gone app's exact bundle id; one named by the app's name could be anyone's."
+    },
+    {
       "id": "leftover-containers",
       "category": "leftovers",
       "detector": "leftovers",

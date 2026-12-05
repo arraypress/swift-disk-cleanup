@@ -21,6 +21,53 @@ enum Detectors {
         /// Launch job labels and plist names, lower-cased.
         let launchNames: Set<String>
         let ownedPlaces: [String]
+        /// Installed audio plug-ins' bundle ids: a plug-in is never an app,
+        /// yet its data is not a leftover (Serum 2 is only a plug-in).
+        var plugIns: Set<String> = []
+        /// Installed apps' and plug-ins' names, folded, five letters or more.
+        var names: Set<String> = []
+        /// App groups installed apps' signatures claim, lower-cased.
+        var groups: Set<String> = []
+    }
+
+    /// Installed audio plug-ins (AU, VST, VST3, CLAP, AAX): their bundle ids
+    /// and names, folded.
+    static func installedPlugIns(_ context: CleanupContext) -> (ids: Set<String>, names: Set<String>) {
+        let root = context.root.path == "/" ? "" : context.root.path
+        var folders = [root + "/Library/Application Support/Avid/Audio/Plug-Ins"]
+        for base in [root + "/Library/Audio/Plug-Ins", context.home.path + "/Library/Audio/Plug-Ins"] {
+            folders += PathProbe.list(base).names.map { base + "/" + $0 }
+        }
+        var ids = Set<String>()
+        var names = Set<String>()
+        for folder in folders {
+            for name in PathProbe.list(folder).names where UninstallMatch.isBundle(name) {
+                guard let data = PathProbe.read(folder + "/" + name + "/Contents/Info.plist"),
+                      let info = PlistValues.bundleInfo(data) else { continue }
+                ids.insert(info.bundleID.lowercased())
+                names.insert(UninstallMatch.folded(String(name[..<(name.lastIndex(of: ".") ?? name.endIndex)])))
+                if let display = info.name { names.insert(UninstallMatch.folded(display)) }
+            }
+        }
+        return (ids, names.filter { $0.count >= 5 })
+    }
+
+    /// Folded names of installed apps, five letters or more.
+    static func appNames(_ index: AppIndex) -> Set<String> {
+        Set(index.apps.values.flatMap { $0 }.flatMap { app in
+            [app.name, PathText.lastComponent(app.path).replacingOccurrences(of: ".app", with: "")].compactMap { $0 }
+        }.map(UninstallMatch.folded).filter { $0.count >= 5 })
+    }
+
+    /// Whether a gone-looking id is an installed app's or plug-in's after
+    /// all: its vendor's, a plug-in's id or vendor, or a name it carries
+    /// (`com.dropbox.*` for Dropbox, `com.xferrecords.serum` for Serum).
+    static func belongsToInstalled(_ id: String, shared: Shared) -> Bool {
+        let known = shared.index.knownIDs
+        if BundleIDs.isRelated(id, to: known.ids, vendors: known.vendors) { return true }
+        if BundleIDs.isRelated(id, to: shared.plugIns, vendors: Set(shared.plugIns.map(BundleIDs.vendor))) { return true }
+        let parts = id.lowercased().split(separator: ".").dropFirst().map { UninstallMatch.folded(String($0)) }
+        return parts.contains { $0.count >= 5 && shared.names.contains($0) }
     }
 
     // MARK: Paths
@@ -480,7 +527,6 @@ enum Detectors {
             result.notes.append("\(rule.id): not judged — \(shared.index.unreadable.count) app(s) have an unreadable Info.plist, and a leftover is only called when every app answered")
             return result
         }
-        let known = shared.index.knownIDs
         var unanswered = 0
         for candidate in candidates {
             let path = candidate.path
@@ -488,17 +534,24 @@ enum Detectors {
             let owner: String?
             if rule.id == "leftover-containers" {
                 owner = PathProbe.read(path + "/.com.apple.containermanagerd.metadata.plist").flatMap(PlistValues.containerOwner)
-            } else if name.hasSuffix(".savedState") {
-                owner = String(name.dropLast(".savedState".count))
             } else {
-                owner = name
+                // `<id>.savedState`, `<id>.plist`, `<id>.binarycookies`, and
+                // Application Scripts' `TEAMID.<id>` / `group.<id>`.
+                var stem = name
+                for suffix in [".savedState", ".plist", ".binarycookies"] where stem.hasSuffix(suffix) {
+                    stem = String(stem.dropLast(suffix.count))
+                    break
+                }
+                owner = BundleIDs.groupBase(stem)
             }
-            guard let id = owner, BundleIDs.looksLikeBundleID(id), !BundleIDs.isApple(id) else { continue }
-            guard PathSafety.reason(for: path, catalogue: catalogue, home: context.home.path) == nil else { continue }
+            guard let id = owner, BundleIDs.looksLikeBundleID(id), !BundleIDs.isApple(id), !BundleIDs.isSDK(id),
+                  !shared.groups.contains(name.lowercased()) else { continue }
+            guard PathSafety.reason(for: path, catalogue: catalogue, home: context.home.path,
+                                    allowing: LeftoverPlaces.allowedInside(rule)) == nil else { continue }
             guard !shared.ownedPlaces.contains(where: { owned in
                 Glob.hasWildcard(owned) ? Glob.matchesPath(owned, path) : PathText.overlaps(path, owned)
             }) else { continue }
-            guard !BundleIDs.isRelated(id, to: known.ids, vendors: known.vendors),
+            guard !belongsToInstalled(id, shared: shared),
                   !BundleIDs.isRelated(id, to: shared.running, vendors: Set(shared.running.map(BundleIDs.vendor))),
                   !shared.launchNames.contains(where: { $0.contains(id.lowercased()) }) else { continue }
             switch context.lookup.launchServices(id) {
@@ -641,16 +694,21 @@ enum Detectors {
 
     static func groupContainers(_ rule: Rule, context: CleanupContext, shared: Shared) -> DetectorResult {
         var result = paths(rule, context: context)
-        let known = shared.index.knownIDs
         result.candidates = result.candidates.compactMap { candidate in
             let name = PathText.lastComponent(candidate.path)
             let owner = PathProbe.read(candidate.path + "/.com.apple.containermanagerd.metadata.plist")
                 .flatMap(PlistValues.containerOwner) ?? name
             let base = BundleIDs.groupBase(owner)
             guard BundleIDs.looksLikeBundleID(base) || base.split(separator: ".").count == 2 else { return nil }
-            guard !BundleIDs.isApple(base), !base.lowercased().hasPrefix("apple."),
-                  !BundleIDs.isRelated(base, to: known.ids, vendors: known.vendors),
+            guard !BundleIDs.isApple(base), !base.lowercased().hasPrefix("apple."), !BundleIDs.isSDK(base),
+                  !shared.groups.contains(PathText.lastComponent(candidate.path).lowercased()),
+                  !belongsToInstalled(base, shared: shared),
                   !BundleIDs.isRelated(base, to: shared.running, vendors: Set(shared.running.map(BundleIDs.vendor))) else { return nil }
+            // Written to lately, it is in use (Meta's family group by WhatsApp,
+            // whose id is net.whatsapp): whoever owns it, not a leftover.
+            let touched = ([candidate.path] + PathProbe.list(candidate.path).names.map { candidate.path + "/" + $0 })
+                .compactMap(PathProbe.modified).max()
+            if Ages.tooYoung(touched, minDays: rule.minAgeDays, now: context.now) != nil { return nil }
             return Candidate(path: candidate.path, evidence: ["group": owner, "checked": "no installed or running app from this vendor"])
         }
         return result
