@@ -26,6 +26,11 @@ enum PlistValues {
         )
     }
 
+    /// An Info.plist's CFBundleExecutable: the process name crash reports carry.
+    static func executable(_ data: Data) -> String? {
+        (dictionary(data)?["CFBundleExecutable"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
     /// The owner a container's `.com.apple.containermanagerd.metadata.plist` names.
     static func containerOwner(_ data: Data) -> String? {
         dictionary(data)?["MCMMetadataIdentifier"] as? String

@@ -7,22 +7,29 @@
 //  Everything one app — or one vendor's apps — left on a Mac, found from
 //  what it is rather than what it is called, and installed or long gone:
 //
-//  1. who: bundle id, team id, names and vendor, from the .app while it is
-//     here, and the installer receipts that match — by exact id, the bundle
-//     id's prefix or the vendor's (`com.apple` is never a vendor);
+//  1. who: bundle id, team id, names (and executable, for crash reports) and
+//     vendor, from the .app while it is here — a path or a name says its
+//     vendor through the app, never a host's like io.github — and the
+//     installer receipts that match: by exact id or the bundle id's prefix,
+//     or the vendor's (`com.apple` is never a vendor). A worked-out vendor's
+//     receipt is likely, and none is matched while another of its apps stays;
 //  2. exact: what a receipt owns (the deepest paths it owns whole, never a
 //     shared parent like Library/Application Support/Avid), the app, the
 //     ~/Library places named by its bundle id (or the id and a dot: its
 //     helpers' too), its Application Scripts, background downloads and
 //     recent-documents list, the browser connectors that run it, its launch
 //     jobs and helpers, and its icon in the Dock (kept or recent);
-//  3. likely: group containers of its team or vendor, audio plug-ins whose
-//     bundle id has the vendor's prefix, a known SDK's folder for it
-//     (io.branch/<id>), and its crash reports;
+//  3. likely: what is named with its vendor's prefix (group containers,
+//     ~/Library places, launch jobs, helpers, audio plug-ins) or its team's,
+//     a known SDK's folder for it (io.branch/<id>), and its crash reports in
+//     ~/Library and /Library;
 //  4. review: folders and dotfiles whose name holds its name or the
-//     vendor's, a folder named by its bundle id inside someone else's in
-//     Application Support or Caches, and anything another installed app
-//     also uses.
+//     vendor's (a short name only as whole words; never Apple's, never a
+//     shared dotfolder like ~/.local), its folder inside its vendor's
+//     (Google/Chrome), ids named for it under another vendor (com.dropbox.*
+//     for Dropbox), a folder named by its bundle id inside someone else's in
+//     Application Support or Caches, its iCloud Drive documents (protected:
+//     shown, never taken), and anything another installed app also uses.
 //
 //  A name another installed app's bundle id claims more specifically
 //  (com.foo.app.pro while removing com.foo.app) is never taken.
@@ -144,6 +151,13 @@ public enum Uninstaller {
         var notes: [String] = []
         /// Bundle ids of installed apps that are staying, read once per collect.
         var otherIDs: [String] = []
+        /// Whether the vendor was asked for (a vendor or team id typed), not
+        /// worked out from an app's bundle id.
+        var vendorTyped = false
+        /// Receipts matched only by a worked-out vendor: likely, not exact.
+        var vendorOnly: Set<String> = []
+        /// Vendor receipts left alone because another of the vendor's apps stays.
+        var vendorKept: [String] = []
 
         init(context: CleanupContext, catalogue: Catalogue) {
             self.context = context
@@ -188,11 +202,13 @@ public enum Uninstaller {
                 }
                 let vendors = Set(identity.bundleIDs.map(BundleIDs.vendor))
                 if vendors.count == 1 { identity.vendor = vendors.first }
+                vendorTyped = true
             } else if parts.count == 2, parts.allSatisfy({ !$0.isEmpty }), BundleIDs.looksLikeBundleID(target + ".x") {
                 guard !BundleIDs.isApple(lowered + ".") else {
                     throw .refusedTarget("com.apple is not one vendor: name the app's bundle id, like com.apple.garageband10")
                 }
                 identity.vendor = lowered
+                vendorTyped = true
                 for app in index.apps.values.flatMap({ $0 }) where app.bundleID.lowercased().hasPrefix(lowered + ".") {
                     try adopt(app)
                 }
@@ -204,7 +220,7 @@ public enum Uninstaller {
                 } else {
                     for app in apps { try adopt(app) }
                 }
-                if !BundleIDs.isApple(target) { identity.vendor = BundleIDs.vendor(target) }
+                identity.vendor = UninstallMatch.vendor(of: [target])
             } else {
                 let wanted = UninstallMatch.folded(lowered.hasSuffix(".app") ? String(target.dropLast(4)) : target)
                 let apps = index.apps.values.flatMap { $0 }.filter { app in
@@ -214,6 +230,8 @@ public enum Uninstaller {
                 for app in apps { try adopt(app) }
                 if identity.names.isEmpty { identity.names = [target] }
             }
+            // A path or a name says its vendor through the app it finds.
+            if identity.vendor == nil { identity.vendor = UninstallMatch.vendor(of: identity.bundleIDs) }
             matchReceipts()
         }
 
@@ -261,6 +279,16 @@ public enum Uninstaller {
                 let byVendor = identity.vendor.map { lowered.hasPrefix($0 + ".") } ?? false
                 let byName = nameOnly && !BundleIDs.isApple(id) && tokens.contains { UninstallMatch.folded(id).contains($0) }
                 guard lowered == input || byBundle || byVendor || byName, let receipt = context.records.receipt(id) else { continue }
+                if byVendor, !vendorTyped, lowered != input, !byBundle {
+                    // Another of the vendor's apps stays: the receipt is as
+                    // likely to be its own, so it is neither taken nor forgotten.
+                    if let vendor = identity.vendor, let users = shared(vendor) {
+                        vendorKept.append(id)
+                        if vendorKept.count == 1 { notes.append("receipts of \(vendor) that are not \(identity.names.first ?? identity.input)'s stay: \(Search.names(users)) may use them") }
+                        continue
+                    }
+                    vendorOnly.insert(id)
+                }
                 if UninstallMatch.isSystemHeld(context.records.receiptStore(id)) {
                     held.insert(id)
                 } else {
@@ -277,10 +305,10 @@ public enum Uninstaller {
 
         mutating func collect() {
             otherIDs = others.map(\.bundleID)
-            for receipt in receipts { collectReceipt(receipt) }
+            for receipt in receipts { collectReceipt(receipt, receiptMatch(receipt.id)) }
             for app in identity.apps { add(app, .exact, "the app (\(identity.bundleIDs.joined(separator: ", ")))") }
             // An app a receipt owns says who it is, even when only a package id was typed.
-            for (path, entry) in found where entry.evidence["receipt"] != nil && path.hasSuffix(".app") {
+            for (path, entry) in found where entry.evidence["receipt"] != nil && entry.match == .exact && path.hasSuffix(".app") {
                 if let app = AppIndex.read(appAt: path), !bundleIDs.contains(app.bundleID.lowercased()) {
                     identity.bundleIDs.append(app.bundleID)
                     if let name = app.name { identity.names.append(name) }
@@ -293,6 +321,7 @@ public enum Uninstaller {
             collectHelpers()
             collectGroupContainers()
             collectPlugIns()
+            collectVendorFolders()
             collectNames()
             collectDock()
         }
@@ -306,7 +335,7 @@ public enum Uninstaller {
         /// The deepest paths a receipt owns whole: a bundle it lists, a file it
         /// lists, or a folder whose every entry it lists and whose name is the
         /// product's or the vendor's. A folder holding anything else is shared.
-        mutating func collectReceipt(_ receipt: PackageReceipt) {
+        mutating func collectReceipt(_ receipt: PackageReceipt, _ match: Match = .exact) {
             let base = UninstallMatch.base(of: receipt, root: root.isEmpty ? "/" : root)
             let listed = Set(receipt.files.map { PathText.components($0).joined(separator: "/") })
             var taken: [String] = []
@@ -314,14 +343,42 @@ public enum Uninstaller {
                 guard !taken.contains(where: { relative.hasPrefix($0 + "/") }) else { continue }
                 let path = "/" + (PathText.components(base) + PathText.components(relative)).joined(separator: "/")
                 guard PathProbe.exists(path), staysPut(path) else { continue }
+                // A vendor's receipt never reaches into an app that stays.
+                if match != .exact, others.contains(where: { PathText.isWithin(path, $0.path) }) { continue }
                 let name = PathText.lastComponent(path)
                 let owned = !PathProbe.isDirectory(path) || UninstallMatch.isBundle(name)
                     || (UninstallMatch.matchedToken(name, tokens: tokens + [UninstallMatch.folded(receipt.id)]) != nil
                         && ownsWhole(path, relative: relative, listed: listed))
                 guard owned else { continue }
                 taken.append(relative)
-                add(path, .exact, "receipt \(receipt.id)", [held.contains(receipt.id) ? "heldReceipt" : "receipt": receipt.id])
+                let evidence = [held.contains(receipt.id) ? "heldReceipt" : "receipt": receipt.id]
+                add(path, match, match == .exact ? "receipt \(receipt.id)" : "receipt \(receipt.id) has the vendor prefix", evidence)
             }
+        }
+
+        /// A receipt the bundle id or the typed input matched is exact; one
+        /// only a worked-out vendor matched is likely (one whose vendor has
+        /// another app here is never matched at all).
+        func receiptMatch(_ id: String) -> Match {
+            vendorOnly.contains(id) ? .likely : .exact
+        }
+
+        /// How a bundle-id-shaped name that is not the app's own relates to
+        /// it: the vendor's prefix is likely (review while another of the
+        /// vendor's apps stays); a vendor word that is the app's name
+        /// (`com.dropbox.*` for Dropbox, whose id is com.getdropbox.dropbox)
+        /// is review. A name a staying app's id claims is not this app's.
+        func kin(_ name: String) -> (match: Match, why: String, evidence: [String: String])? {
+            let base = BundleIDs.groupBase(name).lowercased()
+            guard !BundleIDs.isApple(base), UninstallMatch.namedBy(base, bundleIDs: otherIDs) == nil else { return nil }
+            if let vendor = identity.vendor, base.hasPrefix(vendor + ".") {
+                return (shared(vendor) == nil ? .likely : .review, "has the vendor prefix", sharedNote(vendor))
+            }
+            let names = Set(identity.names.map(UninstallMatch.folded))
+            if let word = UninstallMatch.vendorWord(base), word.count >= 5, names.contains(word) {
+                return (.review, "is named for \(identity.names.first ?? word)", sharedNote(BundleIDs.vendor(base)))
+            }
+            return nil
         }
 
         func ownsWhole(_ path: String, relative: String, listed: Set<String>) -> Bool {
@@ -350,6 +407,8 @@ public enum Uninstaller {
                 for name in PathProbe.list(library + "/" + folder).names {
                     if let id = ownID(name) {
                         add(library + "/" + folder + "/" + name, .exact, "named by bundle id \(id)")
+                    } else if BundleIDs.looksLikeBundleID(name), let kin = kin(name) {
+                        add(library + "/" + folder + "/" + name, kin.match, "\(name) \(kin.why)", kin.evidence)
                     }
                 }
             }
@@ -367,7 +426,20 @@ public enum Uninstaller {
                          "recent documents list")]
             for (folder, what) in byID {
                 for name in PathProbe.list(library + "/" + folder).names {
-                    if let id = ownID(name) { add(library + "/" + folder + "/" + name, .exact, "\(what) of \(id)") }
+                    if let id = ownID(name) {
+                        add(library + "/" + folder + "/" + name, .exact, "\(what) of \(id)")
+                    } else if let kin = kin(name) {
+                        add(library + "/" + folder + "/" + name, kin.match, "\(what): \(name) \(kin.why)", kin.evidence)
+                    }
+                }
+            }
+            // Its documents in iCloud Drive: always review, and protected, so
+            // shown but never taken — removing them removes them everywhere.
+            for name in PathProbe.list(library + "/Mobile Documents").names {
+                guard let id = UninstallMatch.iCloudID(name) else { continue }
+                let path = library + "/Mobile Documents/" + name
+                if let own = ownID(id) {
+                    add(path, .review, "its documents in iCloud Drive (\(own)): removing them removes them from every device")
                 }
             }
             // One level inside another folder. A known SDK's per-app data
@@ -395,11 +467,25 @@ public enum Uninstaller {
         /// typed as a bundle id: its name is only guessed from the id.
         mutating func collectCrashReports(_ library: String) {
             if identity.apps.isEmpty && BundleIDs.looksLikeBundleID(identity.input) { return }
-            let names = identity.names
-            for folder in ["Logs/DiagnosticReports", "Logs/DiagnosticReports/Retired", "Application Support/CrashReporter"] {
-                for file in PathProbe.list(library + "/" + folder).names {
-                    if let name = UninstallMatch.crashReport(file, names: names) {
-                        add(library + "/" + folder + "/" + file, .likely, "crash report of \(name)")
+            // Reports carry the process name: the executable (FL Studio's is OsxFL).
+            // One another app here is also called (Claude Code's URL handler
+            // runs as `claude`, Claude's name) says nothing.
+            var names = identity.names
+            let theirs = Set(others.flatMap { [$0.name, PathText.lastComponent($0.path).replacingOccurrences(of: ".app", with: "")] }
+                .compactMap { $0?.lowercased() })
+            for app in identity.apps {
+                guard let data = PathProbe.read(app + "/Contents/Info.plist"), let executable = PlistValues.executable(data),
+                      !UninstallMatch.genericExecutables.contains(executable.lowercased()), !theirs.contains(executable.lowercased()),
+                      !names.contains(where: { $0.lowercased() == executable.lowercased() }) else { continue }
+                names.append(executable)
+            }
+            // Its own, and the system-wide ones macOS keeps in /Library.
+            for base in [library, root + "/Library"] {
+                for folder in ["Logs/DiagnosticReports", "Logs/DiagnosticReports/Retired", "Application Support/CrashReporter"] {
+                    for file in PathProbe.list(base + "/" + folder).names {
+                        if let name = UninstallMatch.crashReport(file, names: names) {
+                            add(base + "/" + folder + "/" + file, .likely, "crash report of \(name)")
+                        }
                     }
                 }
             }
@@ -484,9 +570,8 @@ public enum Uninstaller {
                         add(path, .exact, "launch job runs \(program)", extra)
                     } else if let id = ownID(lowered) {
                         add(path, .exact, "launch job label \(label) is \(id)'s", extra)
-                    } else if let vendor = identity.vendor, lowered.hasPrefix(vendor + ".") {
-                        add(path, shared(vendor) == nil ? .likely : .review, "launch job label \(label) has the vendor prefix",
-                            extra.merging(sharedNote(vendor)) { a, _ in a })
+                    } else if let kin = kin(lowered) {
+                        add(path, kin.match, "launch job label \(label) \(kin.why)", extra.merging(kin.evidence) { a, _ in a })
                     }
                 }
             }
@@ -499,8 +584,8 @@ public enum Uninstaller {
                 let lowered = name.lowercased()
                 if let id = ownID(lowered) {
                     add(folder + "/" + name, .exact, "helper named by bundle id \(id)")
-                } else if let vendor = identity.vendor, lowered.hasPrefix(vendor + ".") {
-                    add(folder + "/" + name, shared(vendor) == nil ? .likely : .review, "helper has the vendor prefix", sharedNote(vendor))
+                } else if let kin = kin(lowered) {
+                    add(folder + "/" + name, kin.match, "helper \(kin.why)", kin.evidence)
                 }
             }
         }
@@ -517,8 +602,8 @@ public enum Uninstaller {
                 } else if let team = identity.teamIDs.first(where: { name.hasPrefix($0 + ".") }) {
                     let vendor = BundleIDs.vendor(base)
                     add(path, shared(vendor) == nil ? .likely : .review, "team id \(team)", sharedNote(vendor))
-                } else if let vendor = identity.vendor, base.hasPrefix(vendor + ".") {
-                    add(path, shared(vendor) == nil ? .likely : .review, "group container has the vendor prefix", sharedNote(vendor))
+                } else if let kin = kin(base) {
+                    add(path, kin.match, "group container \(kin.why)", kin.evidence)
                 }
             }
         }
@@ -552,9 +637,34 @@ public enum Uninstaller {
             let folders = [home + "/Library/Application Support", root + "/Library/Application Support",
                            home + "/Library/Preferences", home + "/Library/Logs"]
             var places = folders.flatMap { folder in PathProbe.list(folder).names.map { folder + "/" + $0 } }
-            places += PathProbe.list(home).names.filter { $0.hasPrefix(".") && $0 != ".Trash" }.map { home + "/" + $0 }
+            // Caches and logs named by name, not id (DropboxUpdateClient,
+            // /Library/Caches/mullvad-vpn), and Quick Actions it installed.
+            let byName = [home + "/Library/Caches", home + "/Library/HTTPStorages", home + "/Library/Services",
+                          root + "/Library/Caches", root + "/Library/Logs"]
+            places += byName.flatMap { folder in
+                PathProbe.list(folder).names.filter { !BundleIDs.looksLikeBundleID($0) }.map { folder + "/" + $0 }
+            }
+            // Straight in ~/Library or /Library only a name that IS the app's
+            // or the vendor's (~/Library/Dropbox), and never macOS's own folders.
+            for folder in [home + "/Library", root + "/Library"] {
+                places += PathProbe.list(folder).names.filter { name in
+                    let folded = UninstallMatch.folded(name)
+                    return tokens.contains(folded) && !UninstallMatch.libraryFolders.contains(folded)
+                }.map { folder + "/" + $0 }
+            }
+            places += PathProbe.list(home).names.filter { name in
+                name.hasPrefix(".") && name != ".Trash" && !UninstallMatch.sharedDotfiles.contains(name.lowercased())
+            }.map { home + "/" + $0 }
+            let nameTokens = UninstallMatch.tokens(names: identity.names, vendor: nil)
             for path in places {
-                guard let token = UninstallMatch.matchedToken(PathText.lastComponent(path), tokens: tokens) else { continue }
+                let name = PathText.lastComponent(path)
+                guard !BundleIDs.isApple(name), let token = UninstallMatch.matchedToken(name, tokens: tokens),
+                      UninstallMatch.namedBy(name, bundleIDs: otherIDs) == nil else { continue }
+                // Only the vendor's word, for one app: when collectVendorFolders
+                // found the app's own folders inside, those stand for it, not
+                // the whole vendor folder (Google/Chrome, not Google).
+                if !vendorTyped, UninstallMatch.matchedToken(name, tokens: nameTokens) == nil,
+                   found.keys.contains(where: { PathText.isWithin($0, path) && $0 != path }) { continue }
                 let vendorFolder = identity.vendor.map { UninstallMatch.vendorStem($0) == token } ?? false
                 let users = others.filter { app in
                     UninstallMatch.folded(app.name ?? "").contains(token)
@@ -564,6 +674,60 @@ public enum Uninstaller {
                 var extra: [String: String] = [:]
                 if !users.isEmpty { extra["sharedWith"] = Search.names(users) }
                 add(path, .review, "name match \"\(token)\"", extra)
+            }
+        }
+
+        /// An app's folder inside its vendor's — `Application Support/Google/Chrome`,
+        /// `Application Support/Splice/Create` — and the vendor's folder itself
+        /// when it holds nothing else and none of the vendor's other apps is
+        /// installed. Always review: a vendor folder is where its other apps go.
+        mutating func collectVendorFolders() {
+            // Holders: the vendor's stem, and the first word of a two-word name.
+            var holders: Set<String> = []
+            if let vendor = identity.vendor {
+                let stem = UninstallMatch.vendorStem(vendor)
+                if stem.count >= 4 { holders.insert(stem) }
+            }
+            let full = Set(identity.names.map(UninstallMatch.folded).filter { $0.count >= 4 })
+            var rest: [String: Set<String>] = [:]
+            for name in identity.names {
+                let words = name.split(whereSeparator: { $0 == " " || $0 == "-" || $0 == "_" }).map { UninstallMatch.folded(String($0)) }
+                guard words.count >= 2, words[0].count >= 4 else { continue }
+                holders.insert(words[0])
+                let remainder = words.dropFirst().joined()
+                if remainder.count >= 4 { rest[words[0], default: []].insert(remainder) }
+            }
+            guard !holders.isEmpty, !full.isEmpty else { return }
+            let bases = [(home + "/Library/Application Support", false), (home + "/Library/Caches", false),
+                         (home + "/Library/Logs", false), (home + "/Library/Preferences", false), (home + "/Library", true),
+                         (root + "/Library/Application Support", false), (root + "/Library/Caches", false),
+                         (root + "/Library/Logs", false), (root + "/Library", true)]
+            for (base, isLibrary) in bases {
+                for holder in PathProbe.list(base).names {
+                    let word = UninstallMatch.folded(holder)
+                    let folder = base + "/" + holder
+                    guard holders.contains(word), found[folder] == nil, PathProbe.isDirectory(folder),
+                          !(isLibrary && UninstallMatch.libraryFolders.contains(word)) else { continue }
+                    let wanted = full.union(rest[word] ?? [])
+                    let entries = PathProbe.list(folder).names.filter { $0 != ".DS_Store" && $0 != ".localized" }
+                    let ours = entries.filter { entry in
+                        let folded = UninstallMatch.folded(entry)
+                        let stem = entry.contains(".") ? UninstallMatch.folded(String(entry[..<entry.lastIndex(of: ".")!])) : folded
+                        return wanted.contains(folded) || wanted.contains(stem) || full.contains { $0.count >= 5 && folded.contains($0) }
+                    }
+                    guard !ours.isEmpty else { continue }
+                    let users = others.filter { app in
+                        UninstallMatch.folded(app.name ?? "").contains(word)
+                            || (identity.vendor.map { BundleIDs.vendor(app.bundleID) == $0 } ?? false)
+                    }
+                    let app = identity.names.first ?? identity.input
+                    if ours.count == entries.count, users.isEmpty {
+                        add(folder, .review, "\(holder) holds only \(app)'s")
+                    } else {
+                        let note = users.isEmpty ? [:] : ["sharedWith": Search.names(users)]
+                        for entry in ours { add(folder + "/" + entry, .review, "\(app)'s, inside \(holder)", note) }
+                    }
+                }
             }
         }
 

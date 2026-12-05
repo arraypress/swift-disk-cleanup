@@ -343,6 +343,159 @@ struct UninstallTests {
         #expect(line == "sudo launchctl bootout system/'d'; launchctl bootout 'gui/501/a'; sudo rm -rf '/Library/LaunchAgents/a.plist'")
     }
 
+    // MARK: Gaps found uninstalling real apps (2026-12-06)
+
+    /// An app's Info.plist with its own executable name.
+    func app(_ name: String, id: String, executable: String, in fixture: Fixture) throws {
+        try app(name, id: id, in: fixture)
+        let plist: [String: Any] = ["CFBundleIdentifier": id, "CFBundleName": name, "CFBundleExecutable": executable,
+                                    "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0"]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try fixture.file("Applications/\(name).app/Contents/Info.plist", contents: String(decoding: data, as: UTF8.self))
+    }
+
+    @Test func aPathSaysItsVendorAndTheAppsFolderInsideTheVendorsIsFound() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.remove() }
+        // Splice's Create: its data in Application Support/Splice/Create, a
+        // cache named "Splice Create", and the vendor folder holds nothing else.
+        try app("Create", id: "com.splice.flow", in: fixture)
+        try fixture.file("Library/Application Support/Splice/Create/Create.settings", bytes: 100)
+        try fixture.file("Library/Caches/Splice Create/onsets/x", bytes: 100)
+        try fixture.file("Library/Caches/com.splice.helper/x", bytes: 100)
+        let plan = try plan(fixture.path("Applications/Create.app"), fixture, records: FixtureRecords())
+        #expect(plan.identity.vendor == "com.splice")
+        #expect(match(plan, "Library/Application Support/Splice", in: fixture) == "review")
+        #expect(match(plan, "Library/Caches/Splice Create", in: fixture) == "review")
+        #expect(match(plan, "Library/Caches/com.splice.helper", in: fixture) == "likely")
+    }
+
+    @Test func insideASharedVendorFolderOnlyTheAppsOwnIsReview() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.remove() }
+        try app("Google Chrome", id: "com.google.Chrome", in: fixture)
+        for folder in ["Chrome", "Chrome Beta", "Chrome for Testing"] {
+            try fixture.file("Library/Application Support/Google/\(folder)/Default/Bookmarks", bytes: 100)
+        }
+        try fixture.file("Library/Google/Google Chrome Brand.plist", bytes: 60)
+        try fixture.file("Library/Google/GoogleSoftwareUpdate/x", bytes: 60)
+        let plan = try plan("Google Chrome", fixture, records: FixtureRecords())
+        #expect(match(plan, "Library/Application Support/Google/Chrome", in: fixture) == "review")
+        #expect(match(plan, "Library/Application Support/Google/Chrome Beta", in: fixture) == nil)
+        #expect(match(plan, "Library/Application Support/Google/Chrome for Testing", in: fixture) == nil)
+        #expect(match(plan, "Library/Application Support/Google", in: fixture) == nil)
+        #expect(match(plan, "Library/Google/Google Chrome Brand.plist", in: fixture) == "review")
+        #expect(match(plan, "Library/Google", in: fixture) == nil)
+    }
+
+    @Test func idsNamedForTheAppUnderAnotherVendorAreReview() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.remove() }
+        // Dropbox is com.getdropbox.dropbox; its updater is com.dropbox.*.
+        try app("Dropbox", id: "com.getdropbox.dropbox", in: fixture)
+        try launchAgent("Library/LaunchAgents/com.dropbox.DropboxUpdater.wake.plist", label: "com.dropbox.DropboxUpdater.wake",
+                        program: "/somewhere/DropboxUpdater", in: fixture)
+        try fixture.file("Library/HTTPStorages/com.dropbox.DropboxUpdater/x", bytes: 100)
+        try fixture.file("Library/Group Containers/com.dropbox.client.crashpad/x", bytes: 100)
+        try fixture.file("Library/Caches/DropboxUpdateClient/x", bytes: 100)
+        try fixture.file("Library/Caches/com.getdropbox.DropboxMetaInstaller/x", bytes: 100)
+        try fixture.file("Library/Dropbox/instance1/x", bytes: 100)
+        try fixture.file("Library/Mobile Documents/iCloud~com~getdropbox~Dropbox/Documents/x", bytes: 100)
+        try fixture.file("Library/Mobile Documents/iCloud~com~other~Thing/Documents/x", bytes: 100)
+        let plan = try plan(fixture.path("Applications/Dropbox.app"), fixture, records: FixtureRecords())
+        let agent = try #require(plan.items.first { $0.path.hasSuffix("com.dropbox.DropboxUpdater.wake.plist") })
+        #expect(agent.evidence["match"] == "review" && agent.evidence["launchDomain"] == "gui")
+        #expect(match(plan, "Library/HTTPStorages/com.dropbox.DropboxUpdater", in: fixture) == "review")
+        #expect(match(plan, "Library/Group Containers/com.dropbox.client.crashpad", in: fixture) == "review")
+        #expect(match(plan, "Library/Caches/DropboxUpdateClient", in: fixture) == "review")
+        #expect(match(plan, "Library/Caches/com.getdropbox.DropboxMetaInstaller", in: fixture) == "likely")
+        #expect(match(plan, "Library/Dropbox", in: fixture) == "review")
+        // Its iCloud Drive documents are shown and protected, never taken.
+        let cloud = try #require(plan.items.first { $0.path.hasSuffix("iCloud~com~getdropbox~Dropbox") })
+        #expect(cloud.evidence["match"] == "review" && cloud.protected != nil)
+        #expect(match(plan, "Library/Mobile Documents/iCloud~com~other~Thing", in: fixture) == nil)
+        #expect(!Uninstaller.select(plan, ids: [cloud.id], includeReview: true).take.contains { $0.id == cloud.id })
+    }
+
+    @Test func crashReportsGoByExecutableAndInTheSystemsFolder() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.remove() }
+        try app("FL Studio 2026", id: "com.image-line.flstudio", executable: "OsxFL", in: fixture)
+        try app("Dropbox", id: "com.getdropbox.dropbox", in: fixture)
+        // Another app whose executable is a staying app's name.
+        try app("Claude", id: "com.anthropic.claudefordesktop", in: fixture)
+        try app("Claude Code URL Handler", id: "com.anthropic.claude-code-url-handler", executable: "claude", in: fixture)
+        try fixture.file("root/Library/Logs/DiagnosticReports/OsxFL_2026-12-05-231041_Mac.diag", bytes: 100)
+        try fixture.file("Library/Application Support/CrashReporter/OsxFL_17671161.plist", bytes: 100)
+        try fixture.file("root/Library/Logs/DiagnosticReports/DropboxFileProvider_2026-11-30-122659_Mac.diag", bytes: 100)
+        try fixture.file("Library/Application Support/CrashReporter/Dropbox Helper (Renderer)_17671161.plist", bytes: 100)
+        try fixture.file("root/Library/Logs/DiagnosticReports/Claude_2026-12-02-062934_Mac.diag", bytes: 100)
+        let fl = try plan(fixture.path("Applications/FL Studio 2026.app"), fixture, records: FixtureRecords())
+        #expect(match(fl, "root/Library/Logs/DiagnosticReports/OsxFL_2026-12-05-231041_Mac.diag", in: fixture) == "likely")
+        #expect(match(fl, "Library/Application Support/CrashReporter/OsxFL_17671161.plist", in: fixture) == "likely")
+        let dropbox = try plan("Dropbox", fixture, records: FixtureRecords())
+        #expect(match(dropbox, "root/Library/Logs/DiagnosticReports/DropboxFileProvider_2026-11-30-122659_Mac.diag", in: fixture) == "likely")
+        #expect(match(dropbox, "Library/Application Support/CrashReporter/Dropbox Helper (Renderer)_17671161.plist", in: fixture) == "likely")
+        let handler = try plan("Claude Code URL Handler", fixture, records: FixtureRecords())
+        #expect(match(handler, "root/Library/Logs/DiagnosticReports/Claude_2026-12-02-062934_Mac.diag", in: fixture) == nil)
+    }
+
+    @Test func aVendorsReceiptIsLikelyAloneAndLeftWhileASiblingStays() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.remove() }
+        try app("Jup", id: "com.arturia.jup", in: fixture)
+        try fixture.file("root/Library/Arturia/Shared/images/x.png", bytes: 100)
+        let shared = PackageReceipt(id: "com.arturia.common.images", volume: "/", location: "Library/Arturia",
+                                    files: ["Shared", "Shared/images", "Shared/images/x.png"])
+        let records = FixtureRecords(receipts: [shared])
+        let alone = try plan(fixture.path("Applications/Jup.app"), fixture, records: records)
+        #expect(match(alone, "root/Library/Arturia/Shared/images/x.png", in: fixture) == "likely")
+        #expect(alone.identity.receipts.contains("com.arturia.common.images"))
+
+        try app("Mini", id: "com.arturia.mini", in: fixture)
+        let sibling = try plan(fixture.path("Applications/Jup.app"), fixture, records: records)
+        #expect(match(sibling, "root/Library/Arturia/Shared/images/x.png", in: fixture) == nil)
+        #expect(!sibling.identity.receipts.contains("com.arturia.common.images"))
+        let line = Uninstaller.byHand(Uninstaller.select(sibling, ids: [], includeReview: true).take, plan: sibling) ?? ""
+        #expect(!line.contains("com.arturia.common.images"))
+        // Typed as the vendor, everything of it is wanted.
+        let vendor = try plan("com.arturia", fixture, records: records)
+        #expect(match(vendor, "root/Library/Arturia/Shared/images/x.png", in: fixture) == "exact")
+    }
+
+    @Test func aHostIsNeverAVendor() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.remove() }
+        try app("Tool", id: "io.github.someone.tool", in: fixture)
+        try fixture.file("Library/Caches/io.github.other.app/x", bytes: 100)
+        let plan = try plan(fixture.path("Applications/Tool.app"), fixture, records: FixtureRecords())
+        #expect(plan.identity.vendor == nil)
+        #expect(match(plan, "Library/Caches/io.github.other.app", in: fixture) == nil)
+    }
+
+    @Test func aShortNameMatchesWholeWordsOnly() throws {
+        #expect(UninstallMatch.matchedToken("local-lightning.log", tokens: ["local"]) == "local")
+        #expect(UninstallMatch.matchedToken("localizationswitcherd.plist", tokens: ["local"]) == nil)
+        #expect(UninstallMatch.matchedToken("DropboxUpdateClient", tokens: ["dropbox"]) == "dropbox")
+        #expect(UninstallMatch.matchedToken("mullvad-vpn", tokens: ["mullvadvpn"]) == "mullvadvpn")
+        #expect(UninstallMatch.matchedToken("Claude - ask.workflow", tokens: ["claude"]) == "claude")
+        #expect(UninstallMatch.matchedToken("spotifycache", tokens: ["spotify"]) == "spotify")   // seven letters: anywhere
+        #expect(UninstallMatch.wordRuns("FLStudio").isSuperset(of: ["fl", "studio", "flstudio"]))
+        #expect(UninstallMatch.iCloudID("57T9237FN3~net~whatsapp~WhatsApp") == "net.whatsapp.whatsapp")
+        #expect(UninstallMatch.iCloudID("com~apple~CloudDocs") == nil)
+
+        let fixture = try Fixture.make()
+        defer { fixture.remove() }
+        try app("Local", id: "com.getflywheel.lightning.local", in: fixture)
+        try fixture.file(".local/bin/x", bytes: 10)
+        try fixture.file("Library/Preferences/com.apple.speech.localspeechrecognition.plist", bytes: 10)
+        try fixture.file("Library/Logs/local-lightning.log", bytes: 10)
+        let plan = try plan("Local", fixture, records: FixtureRecords())
+        #expect(match(plan, ".local", in: fixture) == nil)
+        #expect(match(plan, "Library/Preferences/com.apple.speech.localspeechrecognition.plist", in: fixture) == nil)
+        #expect(match(plan, "Library/Logs/local-lightning.log", in: fixture) == "review")
+    }
+
     @Test func onlyWhatIsInsideAnAllowedPlaceMayGo() throws {
         let catalogue = try Catalogue.builtIn()
         let home = "/Users/example"

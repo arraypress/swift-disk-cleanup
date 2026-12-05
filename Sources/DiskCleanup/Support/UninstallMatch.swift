@@ -94,11 +94,52 @@ enum UninstallMatch {
         return Array(Set(tokens)).sorted()
     }
 
-    /// The token a file or folder name contains, if any.
+    /// The token a file or folder name contains, if any. A token of six
+    /// letters or fewer — often a word (Local, Create, Notes) — must be whole
+    /// words of the name (`local-lightning.log`, `DropboxUpdateClient`), not
+    /// part of one (`localizationswitcherd`); a longer one may sit anywhere.
     static func matchedToken(_ name: String, tokens: [String]) -> String? {
-        let name = folded(name)
-        return tokens.first { name.contains($0) }
+        let whole = folded(name)
+        let runs = wordRuns(name)
+        return tokens.first { $0.count > 6 ? whole.contains($0) : runs.contains($0) }
     }
+
+    /// Every run of consecutive words in a name, folded: `Mullvad VPN` →
+    /// mullvad, vpn, mullvadvpn. Words split at anything not a letter or
+    /// digit, at camel case (`FLStudio` → FL, Studio) and between letters and digits.
+    static func wordRuns(_ name: String) -> Set<String> {
+        var words: [String] = []
+        var word = ""
+        let characters = Array(name)
+        for (index, character) in characters.enumerated() {
+            guard character.isASCII, character.isLetter || character.isNumber else {
+                if !word.isEmpty { words.append(word); word = "" }
+                continue
+            }
+            if let last = word.last {
+                let next = index + 1 < characters.count ? characters[index + 1] : nil
+                let lowerToUpper = last.isLowercase && character.isUppercase
+                let acronymEnd = last.isUppercase && character.isUppercase && (next?.isLowercase ?? false)
+                let digitEdge = last.isNumber != character.isNumber
+                if lowerToUpper || acronymEnd || digitEdge { words.append(word); word = "" }
+            }
+            word.append(character)
+        }
+        if !word.isEmpty { words.append(word) }
+        let lowered = words.map { $0.lowercased() }
+        var runs: Set<String> = []
+        for start in lowered.indices {
+            var run = ""
+            for end in start..<lowered.count { run += lowered[end]; runs.insert(run) }
+        }
+        return runs
+    }
+
+    /// Dotfolders in the home folder that many tools share (the XDG ones,
+    /// package managers'): a name match there is never one app's.
+    static let sharedDotfiles: Set<String> = [".local", ".config", ".cache", ".share", ".npm", ".yarn", ".pnpm-store",
+                                              ".cargo", ".rustup", ".gem", ".bundle", ".m2", ".gradle", ".docker",
+                                              ".kube", ".ssh", ".gnupg", ".zsh_sessions", ".bash_sessions", ".oh-my-zsh"]
 
     /// Which of `bundleIDs` a file or folder is named by: the id itself or
     /// the id and a dot (`com.foo.app.helper`, `com.foo.app.plist`,
@@ -113,6 +154,66 @@ enum UninstallMatch {
         return theirs.isEmpty ? ours : nil
     }
 
+    /// Reverse-DNS prefixes that name a host or a template, not a vendor:
+    /// `io.github.someone`, Electron's and Unity's defaults. A vendor is never
+    /// worked out from one; it is still used when typed.
+    static let hostVendors: Set<String> = ["com.github", "io.github", "com.gitlab", "io.gitlab", "com.electron", "org.electron",
+                                           "com.googlecode", "net.sourceforge", "com.example", "org.example", "com.yourcompany",
+                                           "com.mycompany", "com.company", "com.defaultcompany", "unity.defaultcompany",
+                                           "com.unity3d", "org.qt-project", "org.nwjs", "io.nwjs"]
+
+    /// The vendor an app's bundle ids say, when they all say the same one
+    /// and it is a vendor at all: never Apple's, never a host's.
+    static func vendor(of bundleIDs: [String]) -> String? {
+        let vendors = Set(bundleIDs.map(BundleIDs.vendor))
+        guard vendors.count == 1, let vendor = vendors.first, vendor.contains("."),
+              !BundleIDs.isApple(vendor + "."), !hostVendors.contains(vendor) else { return nil }
+        return vendor
+    }
+
+    /// Executable names too generic to say whose a crash report is.
+    static let genericExecutables: Set<String> = ["electron", "main", "app", "launcher", "run", "stable", "nwjs", "java",
+                                                  "python", "node", "wine", "wine64", "applet", "start", "bootstrap",
+                                                  "updater", "helper", "client", "player"]
+
+    /// macOS's own folders directly in ~/Library and /Library, folded: a name
+    /// match there is never an app's, however its name reads.
+    static let libraryFolders: Set<String> = Set([
+        "Accessibility", "Accounts", "Application Scripts", "Application Support", "Assistant", "Assistants", "Audio",
+        "Autosave Information", "Biome", "Bluetooth", "Caches", "Calendars", "CallServices", "CloudStorage", "ColorPickers",
+        "ColorSync", "Colors", "Components", "Compositions", "Containers", "ContextualMenuItems", "Contextual Menu Items",
+        "Cookies", "CoreAnalytics", "CoreMediaIO", "Daemon Containers", "DES", "Desktop Pictures", "Developer",
+        "Dictionaries", "DirectoryServices", "Documentation", "DoNotDisturb", "DriverExtensions", "Extensions", "Favorites",
+        "FileProvider", "Filesystems", "Finance", "Fonts", "Frameworks", "FrontBoard", "GameKit", "Graphics",
+        "Group Containers", "HomeKit", "HTTPStorages", "IdentityServices", "Image Capture", "Input Methods", "Intents",
+        "Internet Plug-Ins", "Java", "Keyboard", "Keyboard Layouts", "KeyboardServices", "Keychains", "LanguageModeling",
+        "LaunchAgents", "LaunchDaemons", "Logs", "Mail", "Messages", "Metadata", "Mobile Documents", "Modem Scripts",
+        "Music", "News", "OSAnalytics", "Passes", "PDF Services", "Perl", "PersonalizationPortrait", "Photos",
+        "PreferencePanes", "Preferences", "Printers", "PrivateCloudCompute", "PrivilegedHelperTools", "Python",
+        "QuickLook", "Receipts", "Reminders", "ResponseKit", "Ruby", "Safari", "Sandbox", "Saved Application State",
+        "Screen Savers", "Scripts", "Security", "Services", "Sharing", "Shortcuts", "Sounds", "Speech", "Spelling",
+        "Spotlight", "Staging", "Status", "StatusKit", "Suggestions", "SyncedPreferences", "SystemExtensions",
+        "SystemMigration", "Templates", "Translation", "Trial", "Updates", "User Pictures", "User Template", "Video",
+        "Weather", "WebKit", "Widgets",
+    ].map(folded))
+
+    /// The bundle id an iCloud Drive folder holds an app's documents for:
+    /// `iCloud~net~whatsapp~WhatsApp` and `57T9237FN3~net~whatsapp~WhatsApp`
+    /// → `net.whatsapp.whatsapp`.
+    static func iCloudID(_ name: String) -> String? {
+        let parts = name.split(separator: "~").map(String.init)
+        guard parts.count >= 3, parts[0] == "iCloud" || isTeamID(parts[0]) else { return nil }
+        return parts.dropFirst().joined(separator: ".").lowercased()
+    }
+
+    /// A bundle-id-shaped name's vendor word, folded: `com.dropbox.DropboxUpdater`
+    /// → `dropbox`. `nil` for a name of fewer than three parts.
+    static func vendorWord(_ name: String) -> String? {
+        let parts = BundleIDs.groupBase(name).split(separator: ".")
+        guard parts.count >= 3 else { return nil }
+        return folded(String(parts[1]))
+    }
+
     /// Folders in Application Support or Caches that SDKs bundled into many
     /// apps keep one subfolder per app in, named by its bundle id: only these
     /// make such a subfolder likely rather than review.
@@ -122,20 +223,26 @@ enum UninstallMatch {
     static let crashExtensions: Set<String> = ["ips", "crash", "diag", "spin", "hang"]
 
     /// The app name a crash file is for: `Spotify-2026-11-01-101010.ips`,
-    /// `Spotify Helper (Renderer)-….ips` in DiagnosticReports, and
-    /// `Spotify_<uuid>.plist` in Application Support/CrashReporter. Names
-    /// shorter than three letters never match.
+    /// `Spotify Helper (Renderer)-….ips` in DiagnosticReports,
+    /// `Spotify_<uuid>.plist` (and its helpers') in Application
+    /// Support/CrashReporter, and a helper process named on from it in the
+    /// same case (`DropboxFileProvider_….diag`, for names of five letters or
+    /// more). Names shorter than three letters never match.
     static func crashReport(_ file: String, names: [String]) -> String? {
         let lowered = file.lowercased()
         guard let dot = lowered.lastIndex(of: ".") else { return nil }
         let ext = String(lowered[lowered.index(after: dot)...])
         let isPlist = ext == "plist"
         guard isPlist || crashExtensions.contains(ext) else { return nil }
-        return names.first { name in
-            let name = name.lowercased()
+        return names.first { original in
+            let name = original.lowercased()
             guard name.count >= 3 else { return false }
+            if lowered.hasPrefix(name + " helper") { return true }
+            // A helper process named on from it: DropboxFileProvider_….
+            if original.count >= 5, file.hasPrefix(original), let next = file.dropFirst(original.count).first,
+               next.isUppercase, !isPlist || file.contains("_") { return true }
             if isPlist { return lowered.hasPrefix(name + "_") }
-            return lowered.hasPrefix(name + "-") || lowered.hasPrefix(name + "_") || lowered.hasPrefix(name + " helper")
+            return lowered.hasPrefix(name + "-") || lowered.hasPrefix(name + "_")
         }
     }
 
