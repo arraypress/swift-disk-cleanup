@@ -23,10 +23,11 @@ enum PathSafety {
     ]
 
     /// Words that hold a protected name only by accident: macOS's
-    /// `LSSharedFileList` (recent documents) spells "ssh". Each is taken out
-    /// of a name before the protected names are looked for, so a real `.ssh`
-    /// next to one is still found. Exact words only — never a pattern.
-    static let falseFriends = ["lssharedfilelist"]
+    /// `LSSharedFileList` (recent documents) and the surname Bosshardt (in
+    /// Arturia's designer credits) spell "ssh". Each is taken out of a name
+    /// before the protected names are looked for, so a real `.ssh` next to
+    /// one is still found. Exact words only — never a pattern.
+    static let falseFriends = ["lssharedfilelist", "bosshardt"]
 
     /// A name, lower-cased, with its false friends taken out.
     static func withoutFalseFriends(_ component: String) -> String {

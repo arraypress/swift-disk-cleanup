@@ -205,6 +205,10 @@ struct UninstallTests {
         #expect(PathSafety.reason(for: recents + "/com.foo.ssh.sfl4", catalogue: catalogue, home: home) != nil)
         #expect(PathSafety.reason(for: home + "/.ssh/id_ed25519", catalogue: catalogue, home: home) != nil)
         #expect(PathSafety.reason(for: home + "/Library/Caches/LSSharedFileList-ssh", catalogue: catalogue, home: home) != nil)
+        // A surname in Arturia's designer credits.
+        let credits = "/Library/Arturia/Shared/images/vc8_images/designers/"
+        #expect(PathSafety.reason(for: credits + "Matthieu Bosshardt.jpg", catalogue: catalogue, home: home) == nil)
+        #expect(PathSafety.reason(for: credits + "Bosshardt ssh.jpg", catalogue: catalogue, home: home) != nil)
     }
 
     @Test func namedByPrefersTheMostSpecificInstalledID() {
@@ -309,6 +313,34 @@ struct UninstallTests {
         #expect(outcomes.first { $0.path == component.path }?.result == .skipped)
         #expect(fixture.exists("root/Library/Audio/Plug-Ins/Components/ValhallaRoom.component"))
         #expect(!fixture.exists("root/Library/Audio/Plug-Ins/VST3/ValhallaRoom.vst3"))
+    }
+
+    @Test func aRootOwnedAgentAReceiptOwnsIsUnloadedByTheSudoLine() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.remove() }
+        let valhalla = try UninstallTests.valhalla(fixture)
+        try launchAgent("root/Library/LaunchAgents/com.valhalladsp.agent.plist", label: "com.valhalladsp.agent",
+                        program: "/Library/Valhalla/agent", in: fixture)
+        let agentReceipt = PackageReceipt(id: "com.valhalladsp.agent.pkg", volume: "/", location: "Library/LaunchAgents",
+                                          files: ["com.valhalladsp.agent.plist"])
+        let records = FixtureRecords(receipts: Array(valhalla.receipts.values) + [agentReceipt])
+        // /Library/LaunchAgents is root's: the agent can only go by the sudo line.
+        let agents = fixture.path("root/Library/LaunchAgents")
+        _ = CommandRunner.run("/bin/chmod", ["555", agents], timeout: 10)
+        defer { _ = CommandRunner.run("/bin/chmod", ["755", agents], timeout: 10) }
+        let plan = try plan("com.valhalladsp", fixture, records: records)
+        let agent = try #require(plan.items.first { $0.path.hasSuffix("com.valhalladsp.agent.plist") })
+        // Found by its receipt (exact), yet it still knows it is a launch job.
+        #expect(agent.evidence["match"] == "exact" && agent.removal == .sudo)
+        #expect(agent.evidence["launchLabel"] == "com.valhalladsp.agent" && agent.evidence["launchDomain"] == "gui")
+        let line = try #require(Uninstaller.byHand(Uninstaller.select(plan, ids: [], includeReview: false).take, plan: plan))
+        #expect(line.hasPrefix("launchctl bootout 'gui/\(getuid())/com.valhalladsp.agent'; sudo rm -rf "), "\(line)")
+        #expect(line.contains("'\(agent.path)'") && line.contains("'com.valhalladsp.agent.pkg'"))
+    }
+
+    @Test func aGuiJobIsUnloadedWithoutSudoAndPinnedToItsUser() {
+        let line = UninstallMatch.byHand(paths: ["/Library/LaunchAgents/a.plist"], systemJobs: ["d"], guiJobs: ["a"], receipts: [], uid: 501)
+        #expect(line == "sudo launchctl bootout system/'d'; launchctl bootout 'gui/501/a'; sudo rm -rf '/Library/LaunchAgents/a.plist'")
     }
 
     @Test func onlyWhatIsInsideAnAllowedPlaceMayGo() throws {

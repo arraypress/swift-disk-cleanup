@@ -586,7 +586,16 @@ public enum Uninstaller {
         mutating func add(_ path: String, _ match: Match, _ why: String, _ evidence: [String: String] = [:]) {
             let path = "/" + PathText.components(path).joined(separator: "/")
             guard PathProbe.exists(path), staysPut(path) else { return }
-            if let earlier = found[path], earlier.match <= match { return }
+            if var earlier = found[path], earlier.match <= match {
+                // A weaker find can still say what the path is: a launch job a
+                // receipt already owns must still be unloaded when it goes.
+                if earlier.evidence["launchLabel"] == nil, let label = evidence["launchLabel"] {
+                    earlier.evidence["launchLabel"] = label
+                    earlier.evidence["launchDomain"] = evidence["launchDomain"]
+                    found[path] = earlier
+                }
+                return
+            }
             var entry = Found(match: match, why: why, evidence: evidence)
             if let sharedWith = evidence["sharedWith"] { entry.why += " — also used by \(sharedWith)" }
             found[path] = entry

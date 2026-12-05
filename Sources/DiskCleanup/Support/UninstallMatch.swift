@@ -155,8 +155,11 @@ enum UninstallMatch {
     }
 
     /// The one line a person runs for what diskmaid will not do as itself:
-    /// system launch jobs unloaded, root-owned paths removed, receipts forgotten.
-    static func byHand(paths: [String], systemJobs: [String], receipts: [String]) -> String? {
+    /// launch jobs unloaded, root-owned paths removed, receipts forgotten.
+    /// `guiJobs` are unloaded from this user's session, which needs no sudo:
+    /// the line is pinned to their uid, so it holds when run under sudo.
+    static func byHand(paths: [String], systemJobs: [String], guiJobs: [String] = [], receipts: [String],
+                       uid: UInt32 = getuid()) -> String? {
         var steps: [String] = []
         if !paths.isEmpty { steps.append("sudo rm -rf " + paths.map(PathText.shellQuoted).joined(separator: " ")) }
         // A few receipts read best one by one; hundreds (Apple's sound content) as a loop.
@@ -165,7 +168,8 @@ enum UninstallMatch {
         } else {
             steps.append("for id in " + receipts.map(PathText.shellQuoted).joined(separator: " ") + "; do sudo pkgutil --forget \"$id\"; done")
         }
-        let unload = systemJobs.map { "sudo launchctl bootout system/" + PathText.shellQuoted($0) }.joined(separator: "; ")
+        let unload = (systemJobs.map { "sudo launchctl bootout system/" + PathText.shellQuoted($0) }
+                      + guiJobs.map { "launchctl bootout " + PathText.shellQuoted("gui/\(uid)/" + $0) }).joined(separator: "; ")
         guard !steps.isEmpty || !unload.isEmpty else { return nil }
         // Unloading may say "not loaded"; that must not stop the removal after it.
         let rest = steps.joined(separator: " && ")

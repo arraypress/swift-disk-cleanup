@@ -5,7 +5,8 @@
 //  Created by David Sherlock on 2026.
 //
 //  The part of a removal diskmaid leaves to a person, as one line: root-owned
-//  paths removed, system launch jobs unloaded, and the installer receipts of
+//  paths removed, launch jobs unloaded (system ones, and this user's
+//  root-owned agents), and the installer receipts of
 //  what goes forgotten — after the files, so a receipt never outlives them
 //  and never goes while they stay.
 //
@@ -29,6 +30,9 @@ public enum HandBack {
         return UninstallMatch.byHand(
             paths: taking.filter { $0.removal == .sudo && $0.path.hasPrefix("/") }.map(\.path),
             systemJobs: taking.compactMap { $0.evidence["launchDomain"] == "system" ? $0.evidence["launchLabel"] : nil },
+            // An agent diskmaid removes itself is unloaded as it goes; a
+            // root-owned one (in /Library/LaunchAgents) only here.
+            guiJobs: taking.compactMap { $0.evidence["launchDomain"] == "gui" && $0.removal == .sudo ? $0.evidence["launchLabel"] : nil },
             receipts: forget
         )
     }
