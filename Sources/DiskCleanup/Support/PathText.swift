@@ -53,6 +53,12 @@ enum PathText {
         "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
+    /// The path with every symlink in it followed: two spellings of one place
+    /// come out the same. A path that does not exist comes back normalised.
+    static func resolved(_ path: String) -> String {
+        normalised(URL(fileURLWithPath: path).resolvingSymlinksInPath().path)
+    }
+
     static func lastComponent(_ path: String) -> String {
         components(path).last ?? path
     }

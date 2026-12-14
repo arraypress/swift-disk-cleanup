@@ -676,9 +676,9 @@ enum CatalogueData {
       "globs": ["~/Library/Application Support/imagine-*"],
       "owner": "imagine",
       "regenerable": true,
-      "tier": "report",
+      "tier": "review",
       "removal": "delete",
-      "note": "Remove with 'imagine model remove'."
+      "note": "Fetched again on first use; FLUX.3 and Klein 9B ask for their licence again ('imagine model accept'). Its compiled copies in coreai-cache go at the next clean, once nothing on the disk has their hash."
     },
     {
       "id": "fleet-models-speak",
@@ -686,9 +686,9 @@ enum CatalogueData {
       "globs": ["~/Library/Application Support/speak/*"],
       "owner": "speak",
       "regenerable": true,
-      "tier": "report",
+      "tier": "review",
       "removal": "delete",
-      "note": "Remove with 'speak models remove <name>'."
+      "note": "Fetched again on first use; an opt-in model (drama, omni) needs 'speak models download' after it goes."
     },
     {
       "id": "fleet-models-song",
@@ -696,9 +696,9 @@ enum CatalogueData {
       "globs": ["~/Library/Application Support/song/*"],
       "owner": "song",
       "regenerable": true,
-      "tier": "report",
+      "tier": "review",
       "removal": "delete",
-      "note": "Remove with 'song models remove <name>'."
+      "note": "Fetched again on first use."
     },
     {
       "id": "fleet-models-stems",
@@ -706,7 +706,7 @@ enum CatalogueData {
       "globs": ["~/Library/Application Support/stems/*"],
       "owner": "stems",
       "regenerable": true,
-      "tier": "report",
+      "tier": "review",
       "removal": "delete",
       "note": "stems fetches a model again on first use."
     },
@@ -716,7 +716,7 @@ enum CatalogueData {
       "globs": ["~/Library/Application Support/upscale/*"],
       "owner": "upscale",
       "regenerable": true,
-      "tier": "report",
+      "tier": "review",
       "removal": "delete",
       "note": "upscale fetches a model again on first use."
     },
@@ -726,7 +726,7 @@ enum CatalogueData {
       "globs": ["~/Library/Application Support/cutout/*"],
       "owner": "cutout",
       "regenerable": true,
-      "tier": "report",
+      "tier": "review",
       "removal": "delete",
       "note": "cutout fetches its model again on first use."
     },
@@ -736,7 +736,7 @@ enum CatalogueData {
       "globs": ["~/Library/Application Support/img/*.aimodel", "~/Library/Application Support/segment-*"],
       "owner": "img",
       "regenerable": true,
-      "tier": "report",
+      "tier": "review",
       "removal": "delete",
       "note": "img's depth and mask models; fetched again on first use."
     },
@@ -746,7 +746,7 @@ enum CatalogueData {
       "globs": ["~/Library/Application Support/tune/*.aimodel"],
       "owner": "tune",
       "regenerable": true,
-      "tier": "report",
+      "tier": "review",
       "removal": "delete"
     },
     {
@@ -755,7 +755,7 @@ enum CatalogueData {
       "globs": ["~/Library/Application Support/embed/*.aimodel", "~/Library/Application Support/embed/embed-support"],
       "owner": "embed",
       "regenerable": true,
-      "tier": "report",
+      "tier": "review",
       "removal": "delete",
       "note": "The model only; embed's indexes beside it are data, not cache. 'embed model install' fetches it again."
     },
@@ -765,7 +765,7 @@ enum CatalogueData {
       "globs": ["~/Library/Application Support/crate/*.aimodel", "~/Library/Application Support/crate/clap-support"],
       "owner": "crate",
       "regenerable": true,
-      "tier": "report",
+      "tier": "review",
       "removal": "delete",
       "note": "The model only; crate's indexes beside it are data. 'crate model install' fetches it again."
     },
@@ -775,7 +775,7 @@ enum CatalogueData {
       "globs": ["~/Library/Application Support/pix/*.aimodel"],
       "owner": "pix",
       "regenerable": true,
-      "tier": "report",
+      "tier": "review",
       "removal": "delete",
       "note": "The model only; pix's photo index beside it is data."
     },
@@ -785,9 +785,39 @@ enum CatalogueData {
       "paths": ["~/Library/Application Support/scribe/models"],
       "owner": "scribe",
       "regenerable": true,
-      "tier": "report",
+      "tier": "review",
       "removal": "delete",
-      "note": "'scribe model install' fetches it again."
+      "note": "Not fetched on its own: its weights are CC BY-NC, so getting them back means accepting the licence on Hugging Face and 'scribe model install'."
+    },
+    {
+      "id": "fleet-models-sfx",
+      "category": "ml-caches",
+      "globs": ["~/Library/Application Support/sfx/*"],
+      "owner": "sfx",
+      "regenerable": true,
+      "tier": "review",
+      "removal": "delete",
+      "note": "Stable Audio's weights; fetched again on first use ('sfx models download' ahead of it)."
+    },
+    {
+      "id": "whisperkit-models",
+      "category": "ml-caches",
+      "globs": ["~/Documents/huggingface.nosync/models/*/*", "~/Documents/huggingface/models/*/*"],
+      "owner": "WhisperKit",
+      "regenerable": true,
+      "tier": "review",
+      "removal": "delete",
+      "note": "WhisperKit's downloads (it keeps them in Documents, .nosync so iCloud leaves them alone); fetched again on first use."
+    },
+    {
+      "id": "fluidaudio-models",
+      "category": "ml-caches",
+      "paths": ["~/.cache/fluidaudio"],
+      "owner": "FluidAudio",
+      "regenerable": true,
+      "tier": "review",
+      "removal": "delete",
+      "note": "FluidAudio's speech models; fetched again on first use."
     },
     {
       "id": "fleet-models-muse",

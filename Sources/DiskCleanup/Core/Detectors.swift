@@ -75,12 +75,14 @@ enum Detectors {
     static func paths(_ rule: Rule, context: CleanupContext) -> DetectorResult {
         var result = DetectorResult()
         // A rule's globs can overlap (`group.net.whatsapp…` and `*.net.whatsapp…`): one candidate a path,
-        // or a detector's per-candidate note says the same thing twice.
+        // or a detector's per-candidate note says the same thing twice. A path reached through a
+        // symlink (`~/Documents/huggingface` → `huggingface.nosync`) is the same place: the first
+        // spelling found keeps it, so list the real folder's glob first.
         var seen = Set<String>()
         for place in places(rule, context: context) {
             let expansion = PathProbe.expand(place)
             result.roots += expansion.roots
-            for path in expansion.paths where seen.insert(path).inserted {
+            for path in expansion.paths where seen.insert(PathText.resolved(path)).inserted {
                 var candidate = Candidate(path: path)
                 let name = PathText.lastComponent(path)
                 if let pattern = rule.protect.first(where: { Glob.matches($0, name) }) {
@@ -239,7 +241,9 @@ enum Detectors {
                 "udid": device.udid, "name": device.name, "runtime": device.runtime,
                 "state": device.state ?? "", "available": device.isAvailable ? "yes" : "no",
             ])
-            if device.isAvailable { candidate.tier = .report }
+            // A device that still boots is a choice, not dead weight: review. Xcode makes a
+            // fresh one of each kind again for any runtime that is installed.
+            if device.isAvailable { candidate.tier = .review }
             result.candidates.append(candidate)
         }
         return result
@@ -267,10 +271,13 @@ enum Detectors {
             candidate.bytes = runtime.bytes
             candidate.skipMeasure = true
             candidate.isVirtual = true
-            if !shared.contains(runtime.identifier) {
-                candidate.tier = .report
-            } else if !runtime.deletable {
+            if !runtime.deletable {
                 candidate.protected = "simctl says it cannot be deleted"
+            } else if !shared.contains(runtime.identifier) {
+                // The only image of its runtime: a multi-gigabyte download to get back, so it
+                // goes only when named, never with a category.
+                candidate.tier = .review
+                candidate.byIDOnly = true
             } else {
                 candidate.byIDOnly = true
                 candidate.evidence["sharedWith"] = runtimes
@@ -387,7 +394,10 @@ enum Detectors {
             let listing = PathProbe.list(root)
             result.roots.append((root, listing.visibility))
             for name in listing.names {
-                guard let repo = ModelStoreNames.huggingFace(name) else { continue }
+                guard let repo = ModelStoreNames.huggingFace(name) else {
+                    result.candidates += huggingFaceStrays(name, root: root)
+                    continue
+                }
                 let path = root + "/" + name
                 let snapshots = PathProbe.list(path + "/snapshots").names.count
                 result.candidates.append(Candidate(path: path, evidence: [
@@ -396,6 +406,23 @@ enum Detectors {
             }
         }
         return result
+    }
+
+    /// What other tools leave in the hub beside the repos: a loose `blobs`
+    /// folder no repo's snapshot links into, and model copies kept in a
+    /// folder of their own (mlx-audio's `org_repo` folders), one per model.
+    /// The hub's own bookkeeping (`.locks`, `version.txt`) is never an item.
+    static func huggingFaceStrays(_ name: String, root: String) -> [Candidate] {
+        let path = root + "/" + name
+        guard !name.hasPrefix("."), PathProbe.isDirectory(path) else { return [] }
+        if name == "blobs" {
+            let blobs = PathText.resolved(path)
+            if HubLinks.anyLink(in: root, into: blobs, skipping: path) { return [] }
+            return [Candidate(path: path, evidence: ["kind": "loose blobs", "repo": "none links to them"])]
+        }
+        return PathProbe.list(path).names.filter { !$0.hasPrefix(".") }.map {
+            Candidate(path: path + "/" + $0, evidence: ["kind": "copy", "repo": $0, "tool": name])
+        }
     }
 
     static func ollamaModels(_ rule: Rule, context: CleanupContext) -> DetectorResult {
