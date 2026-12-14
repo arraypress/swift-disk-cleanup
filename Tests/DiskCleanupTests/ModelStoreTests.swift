@@ -55,6 +55,38 @@ struct ModelStoreTests {
         #expect(!quiet.contains("fleet-models-imagine"), "review items wait for --review")
     }
 
+    @Test func trainedPeopleNeverGoAndTheMergedToolsFoldersAreFound() throws {
+        let fixture = try Fixture.make()
+        defer { fixture.remove() }
+        let support = "Library/Application Support/"
+        try fixture.file(support + "imagine-people/me/person.safetensors", bytes: 9_000)
+        try fixture.file(support + "imagine-flux3-klein/full/model.bin", bytes: 9_000)
+        try fixture.file(support + "imagine/default-model.json", contents: "{}")
+        try fixture.file(support + "audio/tune-crepe-full-float32.aimodel/weights.bin", bytes: 9_000)
+        try fixture.file(support + "cutout-birefnet/cutout-birefnet-float16.aimodel/weights.bin", bytes: 9_000)
+        try fixture.file(support + "photos/semantic.aimodel/weights.bin", bytes: 9_000)
+        try fixture.file(support + "photos/index.sqlite", bytes: 9_000)
+        try fixture.file(support + "muse/muse-sample-types.aimodel/weights.bin", bytes: 9_000)
+        try fixture.file(support + "FluidAudio/Models/parakeet/weights.bin", bytes: 9_000)
+        let report = try scan(fixture, [.mlCaches])
+        func found(_ relative: String) -> Item? { report.items.first { $0.path == fixture.path(support + relative) } }
+
+        let people = try #require(found("imagine-people"))
+        #expect(people.rule == "imagine-people" && people.tier == .report, "a trained person is made here, never fetched")
+        #expect(!report.items.contains { $0.rule == "fleet-models-imagine" && $0.path.contains("imagine-people") })
+        #expect(found("imagine") == nil, "imagine's saved default is a setting")
+        #expect(found("audio/tune-crepe-full-float32.aimodel")?.tier == .review)
+        #expect(found("cutout-birefnet/cutout-birefnet-float16.aimodel")?.rule == "fleet-models-cutout")
+        #expect(found("photos/semantic.aimodel")?.rule == "fleet-models-pix")
+        #expect(found("photos/index.sqlite") == nil, "the photo index is data")
+        #expect(found("muse/muse-sample-types.aimodel")?.tier == .review)
+        #expect(found("FluidAudio/Models")?.rule == "fluidaudio-models")
+
+        let swept = Selection.pick(report.items, categories: [.mlCaches], ids: [], includeReview: true,
+                                   olderThanDays: nil, now: Date()).take
+        #expect(!swept.contains { $0.path.contains("imagine-people") })
+    }
+
     @Test func theHubsStraysAreFoundAndItsOwnBooksAreNot() throws {
         let fixture = try Fixture.make()
         defer { fixture.remove() }

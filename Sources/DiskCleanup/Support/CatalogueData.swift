@@ -671,6 +671,16 @@ enum CatalogueData {
       "note": "Remove in LM Studio's model list."
     },
     {
+      "id": "imagine-people",
+      "category": "ml-caches",
+      "paths": ["~/Library/Application Support/imagine-people"],
+      "owner": "imagine",
+      "regenerable": false,
+      "tier": "report",
+      "removal": "trash",
+      "note": "People trained on this Mac ('imagine people'): made here, never fetched, so never cleaned. Listed ahead of imagine's models so their glob cannot take it."
+    },
+    {
       "id": "fleet-models-imagine",
       "category": "ml-caches",
       "globs": ["~/Library/Application Support/imagine-*"],
@@ -723,12 +733,12 @@ enum CatalogueData {
     {
       "id": "fleet-models-cutout",
       "category": "ml-caches",
-      "globs": ["~/Library/Application Support/cutout/*"],
+      "globs": ["~/Library/Application Support/cutout/*", "~/Library/Application Support/cutout-*/*.aimodel"],
       "owner": "cutout",
       "regenerable": true,
       "tier": "review",
       "removal": "delete",
-      "note": "cutout fetches its model again on first use."
+      "note": "cutout's and image's mask models (cutout-birefnet, cutout-sam2-tiny); fetched again on first use."
     },
     {
       "id": "fleet-models-img",
@@ -743,7 +753,7 @@ enum CatalogueData {
     {
       "id": "fleet-models-tune",
       "category": "ml-caches",
-      "globs": ["~/Library/Application Support/tune/*.aimodel"],
+      "globs": ["~/Library/Application Support/tune/*.aimodel", "~/Library/Application Support/audio/*.aimodel"],
       "owner": "tune",
       "regenerable": true,
       "tier": "review",
@@ -772,12 +782,12 @@ enum CatalogueData {
     {
       "id": "fleet-models-pix",
       "category": "ml-caches",
-      "globs": ["~/Library/Application Support/pix/*.aimodel"],
+      "globs": ["~/Library/Application Support/pix/*.aimodel", "~/Library/Application Support/photos/*.aimodel"],
       "owner": "pix",
       "regenerable": true,
       "tier": "review",
       "removal": "delete",
-      "note": "The model only; pix's photo index beside it is data."
+      "note": "The model only; the photo index beside it (pix's, photos') is data."
     },
     {
       "id": "fleet-models-scribe",
@@ -812,12 +822,22 @@ enum CatalogueData {
     {
       "id": "fluidaudio-models",
       "category": "ml-caches",
-      "paths": ["~/.cache/fluidaudio"],
+      "paths": ["~/.cache/fluidaudio", "~/Library/Application Support/FluidAudio/Models"],
       "owner": "FluidAudio",
       "regenerable": true,
       "tier": "review",
       "removal": "delete",
       "note": "FluidAudio's speech models; fetched again on first use."
+    },
+    {
+      "id": "fleet-models-muse-fetched",
+      "category": "ml-caches",
+      "globs": ["~/Library/Application Support/muse/*.aimodel"],
+      "owner": "muse",
+      "regenerable": true,
+      "tier": "review",
+      "removal": "delete",
+      "note": "muse's sample-type classifier, fetched from Hugging Face; fetched again on first use."
     },
     {
       "id": "fleet-models-muse",
